@@ -274,12 +274,14 @@ jobs:
           cd app
           flutter pub get
           mkdir -p ../out
-          flutter build apk --release --split-per-abi --dart-define=APP_VERSION=$v
+          flutter build apk --release --split-per-abi --flavor arman --dart-define=APP_VERSION=$v
           for abi in arm64-v8a armeabi-v7a x86_64; do
-            cp "build/app/outputs/flutter-apk/app-$abi-release.apk" "../out/Arman-VPN-Android-$abi.apk"
+            cp "build/app/outputs/flutter-apk/app-$abi-arman-release.apk" "../out/Arman-VPN-Android-$abi.apk"
           done
-          flutter build apk --release --dart-define=APP_VERSION=$v
-          cp build/app/outputs/flutter-apk/app-release.apk ../out/Arman-VPN-Android-universal.apk
+          flutter build apk --release --flavor arman --dart-define=APP_VERSION=$v
+          cp build/app/outputs/flutter-apk/app-arman-release.apk ../out/Arman-VPN-Android-universal.apk
+          flutter build apk --release --flavor tankRelay --target lib/relay_android_main.dart --dart-define=APP_VERSION=$v
+          cp build/app/outputs/flutter-apk/app-tankrelay-release.apk "../out/TANK-Relay-Login-Android.apk"
       - name: Remove the key
         if: always()
         run: rm -f app/android/release.jks app/android/key.properties

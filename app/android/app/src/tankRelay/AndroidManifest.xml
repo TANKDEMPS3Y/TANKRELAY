@@ -1,0 +1,33 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <uses-permission
+        android:name="android.permission.QUERY_ALL_PACKAGES"
+        tools:node="remove" />
+    <uses-permission
+        android:name="android.permission.FOREGROUND_SERVICE"
+        tools:node="remove" />
+    <uses-permission
+        android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"
+        tools:node="remove" />
+    <uses-permission
+        android:name="android.permission.POST_NOTIFICATIONS"
+        tools:node="remove" />
+    <application
+        android:allowBackup="false"
+        android:icon="@mipmap/tank_relay_launcher"
+        android:banner="@drawable/tank_relay_banner"
+        tools:replace="android:allowBackup,android:icon,android:banner">
+        <service
+            android:name="com.arman.firefoxvpn.CoreService"
+            tools:node="remove" />
+        <service
+            android:name="com.arman.firefoxvpn.QuickTile"
+            tools:node="remove" />
+        <receiver
+            android:name="com.arman.firefoxvpn.ConnectWidget"
+            tools:node="remove" />
+        <receiver
+            android:name="com.arman.firefoxvpn.ConnectWidget$Toggle"
+            tools:node="remove" />
+    </application>
+</manifest>

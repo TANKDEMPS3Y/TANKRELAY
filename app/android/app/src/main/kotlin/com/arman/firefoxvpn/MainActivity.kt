@@ -14,6 +14,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 import android.net.Uri
@@ -448,7 +449,12 @@ class MainActivity : FlutterActivity() {
 
     override fun onDestroy() {
         // Off, nothing needs the core once the UI is gone.
-        if (isFinishing && !CoreService.on) CoreService.stopCore()
+        if (isFinishing && !CoreService.on) {
+            CoreService.stopCore()
+            if (packageName == "com.tankrelay.login") {
+                File(noBackupFilesDir, "tank-relay-login").deleteRecursively()
+            }
+        }
         super.onDestroy()
     }
 

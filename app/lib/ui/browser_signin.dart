@@ -362,6 +362,17 @@ class _BrowserSignInPageState extends State<BrowserSignInPage> {
       }
     }
     final c = _windows;
+    final view = _view;
+    if (Platform.isAndroid && widget.browserSession != null) {
+      try {
+        if (view != null) await view.loadRequest(Uri.parse('about:blank'));
+        await wf.WebViewCookieManager().clearCookies();
+        await view?.clearCache();
+        await view?.clearLocalStorage();
+      } on Exception {
+        // Closing the isolated app also clears this app's private WebView data.
+      }
+    }
     if (c == null) return;
     try {
       if (widget.browserSession != null) {
@@ -512,6 +523,40 @@ class _BrowserSignInPageState extends State<BrowserSignInPage> {
     }
   }
 
+  Future<void> _fillViewPassword(wf.WebViewController c) async {
+    final session = widget.browserSession;
+    if (_fillingPassword ||
+        session == null ||
+        session.password.isEmpty ||
+        !mounted) {
+      return;
+    }
+    _fillingPassword = true;
+    try {
+      final filled = await c.runJavaScriptReturningResult('''
+(() => {
+  if (window.top !== window || !['https://accounts.firefox.com', 'https://accounts.mozilla.org'].includes(location.origin)) return false;
+  const field = document.querySelector('input[type="password"]');
+  if (!field || field.disabled || field.offsetParent === null) return false;
+  if (!field.value) {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, ${jsonEncode(session.password)});
+    field.dispatchEvent(new Event('input', {bubbles: true}));
+    field.dispatchEvent(new Event('change', {bubbles: true}));
+  }
+  return true;
+})();
+''');
+      if (filled == true || filled == 'true') {
+        session.password = '';
+        _passwordFill?.cancel();
+      }
+    } on Exception {
+      // Navigation may replace the document. Try only while the page lives.
+    } finally {
+      _fillingPassword = false;
+    }
+  }
+
   Future<void> _initView(String? proxy) async {
     // Set before the first page loads: the override applies to the
     // requests that start after it.
@@ -544,8 +589,17 @@ class _BrowserSignInPageState extends State<BrowserSignInPage> {
             if (mounted) setState(() => _loading = false);
           },
         ),
-      )
-      ..loadRequest(Uri.parse(_loginUrl(widget.email)));
+      );
+    if (widget.browserSession != null) {
+      await wf.WebViewCookieManager().clearCookies();
+      await c.clearCache();
+      await c.clearLocalStorage();
+      _passwordFill = Timer.periodic(
+        const Duration(milliseconds: 500),
+        (_) => _track(() => _fillViewPassword(c)),
+      );
+    }
+    await c.loadRequest(Uri.parse(_loginUrl(widget.email)));
     setState(() => _view = c);
   }
 

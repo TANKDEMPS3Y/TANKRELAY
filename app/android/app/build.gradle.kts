@@ -68,6 +68,18 @@ android {
         }
     }
 
+    flavorDimensions += "product"
+    productFlavors {
+        create("arman") {
+            dimension = "product"
+            applicationId = "com.arman.firefoxvpn"
+        }
+        create("tankRelay") {
+            dimension = "product"
+            applicationId = "com.tankrelay.login"
+        }
+    }
+
     signingConfigs {
         create("release") {
             if (!releaseKey.isEmpty) {

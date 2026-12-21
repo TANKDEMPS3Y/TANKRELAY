@@ -12,3 +12,8 @@ echo "## Download"
 echo
 # The table alone, from <table> to </table>.
 awk '/^<table>/ { p = 1 } p { print } /^<\/table>/ && p { exit }' "$root/README.md"
+echo
+echo '### TANK Relay Login for Android'
+echo
+repo="${GITHUB_REPOSITORY:-TANKDEMPS3Y/TANKRELAY}"
+echo "[Download the universal APK](https://github.com/$repo/releases/latest/download/TANK-Relay-Login-Android.apk)"

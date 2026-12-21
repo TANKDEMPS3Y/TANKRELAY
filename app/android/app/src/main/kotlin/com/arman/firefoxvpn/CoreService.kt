@@ -693,7 +693,12 @@ class CoreService : VpnService() {
             private set
 
         /** The core's data folder: accounts, settings, logs, the local token. */
-        fun dataDir(context: Context): File = File(context.filesDir, "core")
+        fun dataDir(context: Context): File =
+            if (context.packageName == TANK_RELAY_LOGIN_PACKAGE) {
+                File(File(context.noBackupFilesDir, "tank-relay-login"), "core")
+            } else {
+                File(context.filesDir, "core")
+            }
 
         /**
          * Turns the proxy on, and in VPN mode the VPN. For the VPN the user
@@ -740,6 +745,9 @@ class CoreService : VpnService() {
         fun startCore(context: Context, on: Boolean): String? {
             CrashReport.install(context)
             if (mobile.Mobile.running()) return null
+            if (context.packageName == TANK_RELAY_LOGIN_PACKAGE) {
+                File(context.noBackupFilesDir, "tank-relay-login").deleteRecursively()
+            }
             CrashReport.collectExits(context)
             CrashReport.collectLog(context)
             if ((context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
@@ -801,5 +809,7 @@ class CoreService : VpnService() {
             Tun2Socks.stop()
             if (mobile.Mobile.running()) mobile.Mobile.stop()
         }
+
+        private const val TANK_RELAY_LOGIN_PACKAGE = "com.tankrelay.login"
     }
 }

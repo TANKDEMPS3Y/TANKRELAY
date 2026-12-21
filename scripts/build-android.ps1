@@ -136,13 +136,16 @@ try {
     flutter pub get --offline
     if ($LASTEXITCODE -ne 0) { flutter pub get }
     if ($LASTEXITCODE -ne 0) { throw 'flutter pub get failed' }
-    flutter build apk --release --no-pub --split-per-abi --dart-define=APP_VERSION=$version
+    flutter build apk --release --no-pub --split-per-abi --flavor arman --dart-define=APP_VERSION=$version
     if ($LASTEXITCODE -ne 0) { throw 'flutter build failed' }
 } finally { Pop-Location }
 
 New-Item -ItemType Directory -Force $out | Out-Null
-foreach ($apk in Get-ChildItem "$root\app\build\app\outputs\flutter-apk\app-*-release.apk") {
-    $name = $apk.Name -replace '^app-', "Arman-VPN-$version-" -replace '-release', ''
-    Copy-Item $apk.FullName (Join-Path $out $name) -Force
+foreach ($abi in @('arm64-v8a', 'armeabi-v7a', 'x86_64')) {
+    $apk = Join-Path $root "app\build\app\outputs\flutter-apk\app-$abi-arman-release.apk"
+    if (-not (Test-Path -LiteralPath $apk -PathType Leaf)) {
+        throw "Flutter did not produce the Arman VPN APK for $abi."
+    }
+    Copy-Item $apk (Join-Path $out "Arman-VPN-$version-$abi.apk") -Force
 }
 Get-ChildItem $out | ForEach-Object { Write-Host ("Built {0} ({1:N1} MB)" -f $_.FullName, ($_.Length / 1MB)) }
