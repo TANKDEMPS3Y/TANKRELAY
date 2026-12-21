@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -82,6 +83,29 @@ func accountStatus(t *testing.T, pool *AccountPool, id string) accounts.Account 
 	return accounts.Account{}
 }
 
+func TestAccountPoolReloadReadsUpdatedStoredCredentials(t *testing.T) {
+	pool, byName := newTestAccountPool(t, "a")
+	account := byName["a"]
+	if _, err := pool.AuthFor(account); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.store.SaveCredentials(account.ID, &fxa.SavedTokens{
+		AccessToken: "updated-access", RefreshToken: "updated-refresh", ObtainedAt: time.Now(), ExpiresIn: 3600,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.ReloadAccounts([]string{account.ID}); err != nil {
+		t.Fatal(err)
+	}
+	auth, err := pool.AuthFor(account)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if auth.Token.AccessToken != "updated-access" || auth.Token.RefreshToken != "updated-refresh" {
+		t.Fatalf("reloaded credentials = %+v", auth.Token)
+	}
+}
+
 func TestAccountPoolSwitchesAtUsageThreshold(t *testing.T) {
 	pool, accs := newTestAccountPool(t, "a", "b")
 	setCoreControlPlane(t, func(r *http.Request) (*http.Response, error) {
@@ -106,6 +130,47 @@ func TestAccountPoolSwitchesAtUsageThreshold(t *testing.T) {
 	}
 	if a := accountStatus(t, pool, accs["a"].ID); a.Status != accounts.StatusReserved || !a.RetryAt.Equal(quotaReset) {
 		t.Fatalf("expected a to be reserved until the quota reset, got %+v", a)
+	}
+}
+
+func TestAccountPoolSerializesConcurrentPassAcquisition(t *testing.T) {
+	pool, accs := newTestAccountPool(t, "a", "b")
+	var requests atomic.Int32
+	setCoreControlPlane(t, func(r *http.Request) (*http.Response, error) {
+		requests.Add(1)
+		name := accountFromBearer(r)
+		return coreResponse(r, http.StatusOK, `{"token":"`+accountJWT(name)+`"}`, quotaHeader(1)), nil
+	})
+
+	var wg sync.WaitGroup
+	results := make(chan string, 2)
+	errorsFound := make(chan error, 2)
+	for range 2 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			auth, pass, err := pool.AcquirePass(ctx, "https://guardian.invalid")
+			if err != nil {
+				errorsFound <- err
+				return
+			}
+			if auth.accountID != accs["a"].ID || !strings.Contains(pass.Claims.Sub, "a") {
+				errorsFound <- fmt.Errorf("concurrent acquisition used wrong account %s", auth.accountID)
+				return
+			}
+			results <- auth.accountID
+		}()
+	}
+	wg.Wait()
+	close(results)
+	close(errorsFound)
+	for err := range errorsFound {
+		t.Error(err)
+	}
+	if len(results) != 2 || requests.Load() != 2 {
+		t.Fatalf("got %d successful acquisitions and %d pass requests, want 2 each", len(results), requests.Load())
 	}
 }
 

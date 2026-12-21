@@ -52,6 +52,14 @@ type DataPaths struct {
 // ResolveDataPaths returns the data folder (next to the executable unless
 // overridden) and the files inside it, and checks that it is writable.
 func ResolveDataPaths(override string) (DataPaths, error) {
+	return ResolveDataPathsWithConfig(override, "")
+}
+
+// ResolveDataPathsWithConfig is ResolveDataPaths with an optional separate
+// configuration directory. This lets a system installation keep mutable
+// account and runtime state in /var/lib while protecting its configuration in
+// /etc. An empty configDir keeps the historical in-data-directory layout.
+func ResolveDataPathsWithConfig(override, configDir string) (DataPaths, error) {
 	dir := strings.TrimSpace(override)
 	if dir == "" {
 		var err error
@@ -66,9 +74,24 @@ func ResolveDataPaths(override string) (DataPaths, error) {
 	if err := config.CheckWritable(dir); err != nil {
 		return DataPaths{}, err
 	}
+	configPath := filepath.Join(dir, config.FileName)
+	if strings.TrimSpace(configDir) != "" {
+		resolvedConfigDir, err := filepath.Abs(strings.TrimSpace(configDir))
+		if err != nil {
+			return DataPaths{}, fmt.Errorf("resolve config directory: %w", err)
+		}
+		info, err := os.Stat(resolvedConfigDir)
+		if err != nil {
+			return DataPaths{}, fmt.Errorf("config directory %s is unavailable: %w", resolvedConfigDir, err)
+		}
+		if !info.IsDir() {
+			return DataPaths{}, fmt.Errorf("config directory %s is not a directory", resolvedConfigDir)
+		}
+		configPath = filepath.Join(resolvedConfigDir, config.FileName)
+	}
 	return DataPaths{
 		Dir:        dir,
-		Config:     filepath.Join(dir, config.FileName),
+		Config:     configPath,
 		Status:     filepath.Join(dir, statusFileName),
 		Selection:  filepath.Join(dir, selectionFileName),
 		State:      filepath.Join(dir, stateFileName),
@@ -94,16 +117,20 @@ func LoadConfig(paths DataPaths, forceVerbose bool) (config.Config, error) {
 	if created {
 		logx.Info("created default config path=%s", paths.Config)
 	}
+	return cfg, applyConfig(paths, cfg, forceVerbose)
+}
+
+func applyConfig(paths DataPaths, cfg config.Config, forceVerbose bool) error {
 	logx.Verbose.Store(cfg.Logging.Verbose || forceVerbose)
 	if err := configureDNS(cfg.DNS); err != nil {
-		return config.Config{}, fmt.Errorf("invalid dns.servers: %w", err)
+		return fmt.Errorf("invalid dns.servers: %w", err)
 	}
 	warpDir = filepath.Join(paths.Dir, "warp")
 	if err := configureAPIRelay(cfg.Network); err != nil {
-		return config.Config{}, fmt.Errorf("invalid network.api_relay: %w", err)
+		return fmt.Errorf("invalid network.api_relay: %w", err)
 	}
 	guardian.LoadTokenRouteCache(filepath.Join(paths.Dir, "guardian-route.json"))
-	return cfg, nil
+	return nil
 }
 
 // OpenAccounts opens the account store and reconciles the configured

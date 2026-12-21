@@ -258,7 +258,11 @@ func pickSNI(ctx context.Context, gateway string, names []string) (string, error
 		return "", nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, sniProbeWait)
-	defer cancel()
+	var probes sync.WaitGroup
+	defer func() {
+		cancel()
+		probes.Wait()
+	}()
 	type result struct {
 		i       int
 		ok      bool
@@ -266,7 +270,9 @@ func pickSNI(ctx context.Context, gateway string, names []string) (string, error
 	}
 	results := make(chan result, len(names))
 	for i, n := range names {
+		probes.Add(1)
 		go func() {
+			defer probes.Done()
 			reached, err := probeSNI(ctx, gateway, n)
 			results <- result{i, err == nil, reached}
 		}()

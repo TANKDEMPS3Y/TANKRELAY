@@ -59,7 +59,7 @@ FROM ${CORE} AS core
 FROM debian:bookworm-slim
 
 ARG VERSION=0.0.0
-ARG SOURCE=https://github.com/armanlife/arman-vpn-client
+ARG SOURCE=https://github.com/TANKDEMPS3Y/TANKRELAY
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates tzdata \

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
@@ -11,6 +12,7 @@ import '../app_settings.dart';
 import '../core/android_core.dart';
 import '../core/core_api.dart';
 import '../core/core_controller.dart';
+import '../core/models.dart';
 import '../desktop/desktop_bridge.dart';
 import '../l10n/app_localizations.dart';
 import 'signin_dialog.dart';
@@ -27,6 +29,19 @@ bool get browserSignInSupported =>
 /// asked for that proxy's port again each time ([CoreApi.openSignInProxy]).
 bool _windowsEnvironmentReady = false;
 int _windowsProxyPort = 0;
+
+/// Mutable, short-lived holder, so a route's immutable widget does not retain
+/// the Firefox password after it has been filled on Mozilla's page.
+class BridgeBrowserSession {
+  BridgeBrowserSession({
+    required this.password,
+    required this.profileDirectory,
+  });
+  String password;
+  final String profileDirectory;
+  Future<void>? closed;
+  void Function()? cancelTransfer;
+}
 
 /// Adds an account the way the settings say: through the browser page
 /// where that works, else with the email and password form.
@@ -47,15 +62,49 @@ Future<void> startAddAccount(
   }
 }
 
+/// Starts the same official Mozilla WebChannel sign-in, then calls
+/// [onAccountAdded] with the locally stored account ID so a caller can
+/// transfer that account after Mozilla confirms it.
+Future<void> startBridgeSignIn(
+  BuildContext context,
+  CoreController core, {
+  String email = '',
+  BridgeBrowserSession? browserSession,
+  required Future<void> Function(String accountId) onAccountAdded,
+}) async {
+  await _openBrowserSignIn(
+    Navigator.of(context, rootNavigator: true),
+    core,
+    email,
+    browserSession: browserSession,
+    onAccountAdded: onAccountAdded,
+  );
+}
+
 Future<void> _openBrowserSignIn(
   NavigatorState navigator,
   CoreController core,
-  String email,
-) => navigator.push<void>(
-  MaterialPageRoute(
-    builder: (_) => BrowserSignInPage(core: core, email: email),
-  ),
-);
+  String email, {
+  BridgeBrowserSession? browserSession,
+  Future<void> Function(String accountId)? onAccountAdded,
+}) async {
+  final route = MaterialPageRoute<void>(
+    builder: (_) {
+      final page = BrowserSignInPage(
+        core: core,
+        email: email,
+        browserSession: browserSession,
+        onAccountAdded: onAccountAdded,
+      );
+      return onAccountAdded == null
+          ? page
+          : Directionality(textDirection: TextDirection.ltr, child: page);
+    },
+  );
+  await navigator.push<void>(route);
+  await route.completed;
+  await browserSession?.closed;
+}
 
 /// The sign-in page Firefox desktop opens for sync: with these parameters
 /// accounts.firefox.com reports the signed-in session over its WebChannel
@@ -121,6 +170,7 @@ class FxaWebChannel {
   static String hookJs(String post) =>
       '''
 (function () {
+  if (window.top !== window || !['https://accounts.firefox.com', 'https://accounts.mozilla.org'].includes(location.origin)) return;
   if (window.__armanHooked) return;
   window.__armanHooked = true;
   var send = function (o) { try { $post } catch (e) {} };
@@ -199,10 +249,18 @@ class FxaWebChannel {
 /// Signs an account in inside the app's browser view: the person uses
 /// Mozilla's own page, and the captured session goes to the core.
 class BrowserSignInPage extends StatefulWidget {
-  const BrowserSignInPage({super.key, required this.core, this.email = ''});
+  const BrowserSignInPage({
+    super.key,
+    required this.core,
+    this.email = '',
+    this.onAccountAdded,
+    this.browserSession,
+  });
 
   final CoreController core;
   final String email;
+  final Future<void> Function(String accountId)? onAccountAdded;
+  final BridgeBrowserSession? browserSession;
 
   @override
   State<BrowserSignInPage> createState() => _BrowserSignInPageState();
@@ -216,6 +274,9 @@ class _BrowserSignInPageState extends State<BrowserSignInPage> {
 
   ww.WebviewController? _windows;
   StreamSubscription<Object?>? _messages;
+  StreamSubscription<ww.LoadingState>? _loadingSubscription;
+  Timer? _passwordFill;
+  bool _fillingPassword = false;
   // Android and macOS: webview_flutter's view.
   wf.WebViewController? _view;
   String? _error;
@@ -229,26 +290,93 @@ class _BrowserSignInPageState extends State<BrowserSignInPage> {
   // web view's proxy (Android, macOS): both are undone when it closes.
   bool _proxyOpen = false;
   bool _viewProxySet = false;
+  bool _bridgeTransferring = false;
+  String? _bridgeError;
+  Future<void>? _initialization;
+  final Set<Future<void>> _pending = {};
+  bool _closingBrowser = false;
+  int _sessionGeneration = 0;
+
+  // Route disposal must drain asynchronous callbacks before its owner deletes
+  // the temporary account store or starts a different login attempt.
+  void _track(Future<void> Function() operation) {
+    if (_closingBrowser) return;
+    final future = operation();
+    _pending.add(future);
+    unawaited(
+      future.then<void>(
+        (_) {
+          _pending.remove(future);
+        },
+        onError: (_, _) {
+          _pending.remove(future);
+        },
+      ),
+    );
+  }
 
   @override
   void initState() {
     super.initState();
-    _init();
+    _initialization = _init();
   }
 
   @override
   void dispose() {
+    _closingBrowser = true;
+    _sessionGeneration++;
+    widget.browserSession?.cancelTransfer?.call();
     // Closed before the core finished: that sign-in ends too.
     _stopFollowing(cancel: true);
     _messages?.cancel();
-    _windows?.dispose();
-    if (_viewProxySet) _setViewProxy(null).ignore();
-    if (_proxyOpen) widget.core.api?.closeSignInProxy().ignore();
+    _loadingSubscription?.cancel();
+    _passwordFill?.cancel();
+    widget.browserSession?.password = '';
+    final closing = _closeWindows();
+    if (widget.browserSession != null) widget.browserSession!.closed = closing;
     super.dispose();
+  }
+
+  Future<void> _closeWindows() async {
+    await _initialization;
+    await _messages?.cancel();
+    await _loadingSubscription?.cancel();
+    _passwordFill?.cancel();
+    while (_pending.isNotEmpty) {
+      await Future.wait(
+        _pending.toList().map((future) async {
+          try {
+            await future;
+          } catch (_) {
+            /* Already reported by the page. */
+          }
+        }),
+      );
+    }
+    if (_viewProxySet) await _setViewProxy(null);
+    if (_proxyOpen) {
+      try {
+        await widget.core.api?.closeSignInProxy();
+      } on Exception {
+        // The owner still closes the isolated Core if its API has gone away.
+      }
+    }
+    final c = _windows;
+    if (c == null) return;
+    try {
+      if (widget.browserSession != null) {
+        await c.loadUrl('about:blank');
+        await c.clearCookies();
+        await c.clearCache();
+      }
+    } finally {
+      await c.dispose();
+    }
   }
 
   Future<void> _init() async {
     final proxy = await _openProxy();
+    if (!mounted) return;
     try {
       if (Platform.isWindows) {
         await _initWindows(proxy);
@@ -274,7 +402,7 @@ class _BrowserSignInPageState extends State<BrowserSignInPage> {
       final address = await api.openSignInProxy(port: _windowsProxyPort);
       if (!mounted) {
         // Closed meanwhile: dispose did not know to close it.
-        api.closeSignInProxy().ignore();
+        await api.closeSignInProxy();
         return null;
       }
       _proxyOpen = true;
@@ -289,6 +417,7 @@ class _BrowserSignInPageState extends State<BrowserSignInPage> {
       _windowsEnvironmentReady = true;
       try {
         await ww.WebviewController.initializeEnvironment(
+          userDataPath: widget.browserSession?.profileDirectory,
           additionalArguments: proxy == null ? null : '--proxy-server=$proxy',
         );
         if (proxy != null) {
@@ -301,24 +430,86 @@ class _BrowserSignInPageState extends State<BrowserSignInPage> {
     }
     final c = ww.WebviewController();
     await c.initialize();
+    if (!mounted) {
+      await c.dispose();
+      return;
+    }
+    _windows = c;
+    if (widget.browserSession != null) {
+      await c.clearCookies();
+      await c.clearCache();
+      await c.setCacheDisabled(true);
+      _passwordFill = Timer.periodic(
+        const Duration(milliseconds: 500),
+        (_) => _track(() => _fillPassword(c)),
+      );
+    }
     await c.setBackgroundColor(Colors.white);
     await c.setPopupWindowPolicy(ww.WebviewPopupWindowPolicy.sameWindow);
     await c.setUserAgent(_userAgent);
-    await c.addScriptToExecuteOnDocumentCreated(
-      FxaWebChannel.hookJs('window.chrome.webview.postMessage(o);'),
+    final nonce = base64UrlEncode(
+      List<int>.generate(32, (_) => Random.secure().nextInt(256)),
     );
-    _messages = c.webMessage.listen(_channel.handle);
-    c.loadingState.listen((s) {
+    await c.addScriptToExecuteOnDocumentCreated(
+      // A cross-origin iframe can call chrome.webview directly, but cannot
+      // read the nonce injected only into the trusted top-level document.
+      FxaWebChannel.hookJs(
+        'o.bridgeNonce = ${jsonEncode(nonce)}; window.chrome.webview.postMessage(o);',
+      ),
+    );
+    _messages = c.webMessage.listen((message) {
+      if (!_closingBrowser &&
+          message is Map &&
+          message['bridgeNonce'] == nonce) {
+        _channel.handle(message);
+      }
+    });
+    _loadingSubscription = c.loadingState.listen((s) {
       if (mounted && s == ww.LoadingState.navigationCompleted) {
         setState(() => _loading = false);
       }
     });
     await c.loadUrl(_loginUrl(widget.email));
     if (!mounted) {
-      await c.dispose();
-      return;
+      return; // _closeWindows waits for initialization, then disposes.
     }
     setState(() => _windows = c);
+  }
+
+  Future<void> _fillPassword(ww.WebviewController c) async {
+    final session = widget.browserSession;
+    if (_fillingPassword ||
+        session == null ||
+        session.password.isEmpty ||
+        !mounted) {
+      return;
+    }
+    _fillingPassword = true;
+    try {
+      // No password in a URL, document-created script, WebChannel message,
+      // Core request, or persistent JS listener. Do not submit the form.
+      final filled = await c.executeScript('''
+(() => {
+  if (window.top !== window || !['https://accounts.firefox.com', 'https://accounts.mozilla.org'].includes(location.origin)) return false;
+  const field = document.querySelector('input[type="password"]');
+  if (!field || field.disabled || field.offsetParent === null) return false;
+  if (!field.value) {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, ${jsonEncode(session.password)});
+    field.dispatchEvent(new Event('input', {bubbles: true}));
+    field.dispatchEvent(new Event('change', {bubbles: true}));
+  }
+  return true;
+})();
+''');
+      if (filled == true) {
+        session.password = '';
+        _passwordFill?.cancel();
+      }
+    } on Exception {
+      // Navigation may replace the document. Try only while the page lives.
+    } finally {
+      _fillingPassword = false;
+    }
   }
 
   Future<void> _initView(String? proxy) async {
@@ -368,44 +559,97 @@ class _BrowserSignInPageState extends State<BrowserSignInPage> {
   /// stays open for any code the sign-in asks for, then adds the account.
   /// The page closes once the core is done, into the dialog the form uses
   /// for its result.
-  Future<void> _gotSession(String email, String sessionToken) async {
+  void _gotSession(String email, String sessionToken) {
+    _track(() => _startSession(email, sessionToken));
+  }
+
+  Future<void> _startSession(String email, String sessionToken) async {
+    if (_closingBrowser || !mounted || _bridgeTransferring) return;
     final api = widget.core.api;
     final address = email.isNotEmpty ? email : widget.email;
+    if (widget.onAccountAdded != null &&
+        (email.isEmpty ||
+            email.trim().toLowerCase() != widget.email.trim().toLowerCase())) {
+      setState(
+        () => _error = 'The browser account does not match the Firefox Account Email. Cancel and sign in with the requested account.',
+      );
+      return;
+    }
     if (api == null || address.isEmpty) {
-      setState(() => _error = AppLocalizations.of(context).signInFailed);
+      setState(
+        () => _error = widget.onAccountAdded == null
+            ? AppLocalizations.of(context).signInFailed
+            : 'The local Core or Firefox account email is unavailable.',
+      );
       return;
     }
     // Signed in again in the page: the earlier session is not followed.
     _stopFollowing(cancel: true);
+    final generation = ++_sessionGeneration;
     try {
       final started = await api.startBrowserSignIn(address, sessionToken);
-      if (!mounted) {
-        api.cancelSignIn(started.id).ignore();
+      if (_closingBrowser || !mounted || generation != _sessionGeneration) {
+        await api.cancelSignIn(started.id);
         return;
       }
       _signIn = started.id;
       _follow = Timer.periodic(
         const Duration(seconds: 1),
-        (_) => _read(api, started.id),
+        (_) => _track(() => _read(api, started.id)),
       );
     } on CoreApiException catch (e) {
       if (mounted) setState(() => _error = e.message);
     } on CoreUnavailable catch (e) {
       if (mounted) {
         setState(
-          () => _error = describeProblem(AppLocalizations.of(context), e),
+          () => _error = widget.onAccountAdded == null
+              ? describeProblem(AppLocalizations.of(context), e)
+              : 'The local Core is unavailable: $e',
         );
       }
     }
   }
 
   Future<void> _read(CoreApi api, String id) async {
-    if (_reading) return;
+    if (_closingBrowser || _reading) return;
     _reading = true;
     try {
       final state = await api.signInState(id);
       if (!mounted || id != _signIn || !state.finished) return;
       _stopFollowing(cancel: false);
+      if (state.step == SignInStep.done && widget.onAccountAdded != null) {
+        if (state.accountId.isEmpty) {
+          setState(
+            () => _bridgeError = 'Mozilla sign-in returned no account ID.',
+          );
+          return;
+        }
+        setState(() {
+          _bridgeTransferring = true;
+          _bridgeError = null;
+        });
+        try {
+          await widget.onAccountAdded!(state.accountId);
+          if (mounted) Navigator.of(context).pop();
+        } on Exception catch (e) {
+          if (mounted) {
+            setState(() {
+              _bridgeTransferring = false;
+              _bridgeError = e.toString();
+            });
+          }
+        }
+        return;
+      }
+      if (widget.onAccountAdded != null) {
+        setState(() {
+          _bridgeTransferring = false;
+          _bridgeError = state.error.isNotEmpty
+              ? state.error
+              : 'Mozilla sign-in did not complete.';
+        });
+        return;
+      }
       final navigator = Navigator.of(context);
       final page = ModalRoute.of(context);
       final core = widget.core;
@@ -435,11 +679,31 @@ class _BrowserSignInPageState extends State<BrowserSignInPage> {
     _follow = null;
     final id = _signIn;
     _signIn = null;
-    if (cancel && id != null) widget.core.api?.cancelSignIn(id).ignore();
+    if (cancel && id != null) {
+      final api = widget.core.api;
+      if (api != null) {
+        final cancelled = api.cancelSignIn(id);
+        _pending.add(cancelled);
+        unawaited(
+          cancelled.then<void>(
+            (_) {
+              _pending.remove(cancelled);
+            },
+            onError: (_, _) {
+              _pending.remove(cancelled);
+            },
+          ),
+        );
+      }
+    }
   }
 
   /// Falls back to the email and password form.
   void _useForm() {
+    if (widget.onAccountAdded != null) {
+      Navigator.of(context).pop();
+      return;
+    }
     final core = widget.core;
     final email = widget.email;
     final navigator = Navigator.of(context);
@@ -450,6 +714,7 @@ class _BrowserSignInPageState extends State<BrowserSignInPage> {
   @override
   Widget build(BuildContext context) {
     final l = AppLocalizations.of(context);
+    final theme = Theme.of(context);
     final view = _windows != null
         ? ww.Webview(_windows!)
         : _view != null
@@ -459,9 +724,24 @@ class _BrowserSignInPageState extends State<BrowserSignInPage> {
       // No way to the form up here: two sign-in offers at once mislead.
       // The form stays only on the error screen, for when the browser
       // view itself cannot run.
-      appBar: AppBar(title: Text(l.signInMethodBrowser)),
+      appBar: AppBar(
+        title: Text(
+          widget.onAccountAdded == null
+              ? l.signInMethodBrowser
+              : 'Sign in to Firefox',
+        ),
+      ),
       body: _error != null
-          ? _Problem(message: _error!, onUseForm: _useForm)
+          ? _Problem(
+              message: _error!,
+              onUseForm: _useForm,
+              title: widget.onAccountAdded == null
+                  ? null
+                  : 'Mozilla sign-in is unavailable',
+              actionLabel: widget.onAccountAdded == null
+                  ? null
+                  : 'Back to TANK Relay',
+            )
           : Stack(
               children: [
                 if (view != null) Positioned.fill(child: view),
@@ -472,18 +752,79 @@ class _BrowserSignInPageState extends State<BrowserSignInPage> {
                     right: 0,
                     child: LinearProgressIndicator(),
                   ),
+                if (_bridgeTransferring)
+                  Positioned.fill(
+                    child: ColoredBox(
+                      color: theme.colorScheme.surface.withValues(alpha: 0.92),
+                      child: Center(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const CircularProgressIndicator(),
+                            const SizedBox(height: 16),
+                            const Text(
+                              'Encrypting and transferring the account…',
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                if (_bridgeError != null)
+                  Positioned.fill(
+                    child: ColoredBox(
+                      color: theme.colorScheme.surface.withValues(alpha: 0.96),
+                      child: Center(
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 440),
+                          child: Padding(
+                            padding: const EdgeInsets.all(24),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  Icons.error_outline_rounded,
+                                  color: theme.colorScheme.error,
+                                  size: 40,
+                                ),
+                                const SizedBox(height: 12),
+                                const Text('Account transfer failed'),
+                                const SizedBox(height: 8),
+                                Text(
+                                  _bridgeError!,
+                                  textAlign: TextAlign.center,
+                                ),
+                                const SizedBox(height: 16),
+                                FilledButton(
+                                  onPressed: () => Navigator.of(context).pop(),
+                                  child: const Text('Back to TANK Relay'),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
               ],
             ),
     );
   }
 }
 
-/// The browser view failed: what went wrong, and the form as the way out.
+/// The browser view failed: what went wrong, and the way out.
 class _Problem extends StatelessWidget {
-  const _Problem({required this.message, required this.onUseForm});
+  const _Problem({
+    required this.message,
+    required this.onUseForm,
+    this.title,
+    this.actionLabel,
+  });
 
   final String message;
   final VoidCallback onUseForm;
+  final String? title;
+  final String? actionLabel;
 
   @override
   Widget build(BuildContext context) {
@@ -503,7 +844,10 @@ class _Problem extends StatelessWidget {
                 color: theme.colorScheme.error,
               ),
               const SizedBox(height: 12),
-              Text(l.browserSignInBroken, style: theme.textTheme.titleMedium),
+              Text(
+                title ?? l.browserSignInBroken,
+                style: theme.textTheme.titleMedium,
+              ),
               const SizedBox(height: 8),
               Text(
                 message,
@@ -515,7 +859,7 @@ class _Problem extends StatelessWidget {
               const SizedBox(height: 16),
               FilledButton(
                 onPressed: onUseForm,
-                child: Text(l.browserSignInFallback),
+                child: Text(actionLabel ?? l.browserSignInFallback),
               ),
             ],
           ),

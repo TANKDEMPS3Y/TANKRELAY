@@ -11,7 +11,7 @@ body:
     id: search-first
     attributes:
       label: Search first
-      description: Please [search existing issues](https://github.com/armanlife/arman-vpn-client/issues?q=is%3Aissue) before reporting.
+      description: Please [search existing issues](https://github.com/TANKDEMPS3Y/TANKRELAY/issues?q=is%3Aissue) before reporting.
       options:
         - label: I searched and no similar issues were found
           required: true

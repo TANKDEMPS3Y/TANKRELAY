@@ -21,13 +21,8 @@ void main() {
       );
       settings.update(announcementSeen: {'sample': 1});
       settings.update(announcementAcknowledged: {'sample': 1});
-      final deadline = DateTime.now().add(const Duration(seconds: 3));
-      AppSettings saved;
-      do {
-        await Future<void>.delayed(const Duration(milliseconds: 30));
-        saved = await AppSettings.load(dir.path);
-      } while (saved.announcementAcknowledged.isEmpty &&
-          DateTime.now().isBefore(deadline));
+      await settings.flush();
+      final saved = await AppSettings.load(dir.path);
       expect(saved.announcementCache.single['id'], 'sample');
       expect(saved.announcementSeen, {'sample': 1});
       expect(saved.announcementAcknowledged, {'sample': 1});

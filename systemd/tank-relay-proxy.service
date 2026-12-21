@@ -1,0 +1,32 @@
+[Unit]
+Description=TANK Relay multi-country SOCKS5 service
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+WorkingDirectory=/var/lib/tank-relay
+ExecStart=/usr/local/libexec/tank-relay/tank-relay -data-dir /var/lib/tank-relay -config-dir /etc/tank-relay -log-dir /var/log/tank-relay
+Restart=on-failure
+RestartSec=5s
+KillSignal=SIGTERM
+TimeoutStopSec=30s
+UMask=0077
+
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+ReadWritePaths=/var/lib/tank-relay /etc/tank-relay /var/log/tank-relay
+
+[Install]
+WantedBy=multi-user.target

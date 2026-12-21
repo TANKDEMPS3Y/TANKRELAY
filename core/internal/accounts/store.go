@@ -251,18 +251,14 @@ func (s *Store) Credentials(id string) (*fxa.SavedTokens, error) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	data, err := os.ReadFile(filepath.Join(s.dir, id, credentialsFileName))
+	file, err := s.readCredentialsFileLocked(id)
 	if err != nil {
 		return nil, err
 	}
-	var creds fxa.SavedTokens
-	if err := json.Unmarshal(data, &creds); err != nil {
-		return nil, fmt.Errorf("parsing credentials of account %s: %w", id, err)
-	}
-	if creds.RefreshToken == "" && creds.AccessToken == "" {
+	if file.RefreshToken == "" && file.AccessToken == "" {
 		return nil, fmt.Errorf("account %s has no stored credentials", id)
 	}
-	return &creds, nil
+	return &file.SavedTokens, nil
 }
 
 // SaveCredentials replaces the stored OAuth credentials of an account.
@@ -369,8 +365,15 @@ func (s *Store) writeAccountLocked(acc Account) error {
 // writeCredentialsLocked replaces the tokens and keeps the stored password.
 func (s *Store) writeCredentialsLocked(id string, creds *fxa.SavedTokens) error {
 	file := credentialsFile{SavedTokens: *creds}
-	if old, err := s.readCredentialsFileLocked(id); err == nil {
+	path := filepath.Join(s.dir, id, credentialsFileName)
+	if _, err := os.Stat(path); err == nil {
+		old, err := s.readCredentialsFileLocked(id)
+		if err != nil {
+			return fmt.Errorf("reading existing credentials of account %s: %w", id, err)
+		}
 		file.Password = old.Password
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("checking existing credentials of account %s: %w", id, err)
 	}
 	return s.writeCredentialsFileLocked(id, file)
 }

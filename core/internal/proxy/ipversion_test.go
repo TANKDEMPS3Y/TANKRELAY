@@ -25,9 +25,10 @@ func TestUpstreamStepsFollowIPVersion(t *testing.T) {
 	}
 }
 
-// The server listens on ::1 alone; the system resolver gives localhost's
-// 127.0.0.1 and ::1. Every mode that lets IPv6 in reaches it (auto after
-// IPv4 fails); IPv4 alone does not.
+// The server listens on ::1 alone. Every mode that lets IPv6 in reaches it
+// (auto after IPv4 fails); IPv4 alone does not. Use a literal so this tests
+// the selected dial family, not the machine's localhost hosts-file entries
+// or AI_ADDRCONFIG behavior (WSL can omit ::1 for localhost).
 func TestDialUpstreamFollowsIPVersion(t *testing.T) {
 	ln, err := net.Listen("tcp6", "[::1]:0")
 	if err != nil {
@@ -44,7 +45,7 @@ func TestDialUpstreamFollowsIPVersion(t *testing.T) {
 		}
 	}()
 	_, port, _ := net.SplitHostPort(ln.Addr().String())
-	address := net.JoinHostPort("localhost", port)
+	address := net.JoinHostPort("::1", port)
 	t.Cleanup(func() { SetUpstreamIPVersion("auto") })
 
 	for version, wantOK := range map[string]bool{"auto": true, "dual": true, "ipv6_first": true, "ipv4": false, "ipv6": true} {

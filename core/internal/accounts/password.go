@@ -26,6 +26,7 @@ import (
 const (
 	secretKeyFileName = "secret.key"
 	passwordPrefix    = "v1:"
+	tokenPrefix       = "t1:"
 )
 
 // ErrNoPassword reports an account without a stored password.
@@ -39,20 +40,37 @@ func (s *Store) SetPassword(id, password string) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if password == "" {
+		file, err := s.readCredentialsFileRawLocked(id)
+		if err != nil {
+			return err
+		}
+		file.Password = ""
+		if file.AccessToken != "" && !strings.HasPrefix(file.AccessToken, tokenPrefix) ||
+			file.RefreshToken != "" && !strings.HasPrefix(file.RefreshToken, tokenPrefix) {
+			file, err = s.readCredentialsFileLocked(id)
+			if err != nil {
+				return err
+			}
+			file.Password = ""
+			return s.writeCredentialsFileLocked(id, file)
+		}
+		data, err := json.MarshalIndent(file, "", "  ")
+		if err != nil {
+			return err
+		}
+		return securefile.WritePrivate(filepath.Join(s.dir, id, credentialsFileName), append(data, '\n'))
+	}
 	file, err := s.readCredentialsFileLocked(id)
 	if err != nil {
 		return err
 	}
-	if password == "" {
-		file.Password = ""
-	} else {
-		key, err := s.secretKeyLocked()
-		if err != nil {
-			return err
-		}
-		if file.Password, err = encryptPassword(key, password); err != nil {
-			return err
-		}
+	key, err := s.secretKeyLocked()
+	if err != nil {
+		return err
+	}
+	if file.Password, err = encryptPassword(key, password); err != nil {
+		return err
 	}
 	return s.writeCredentialsFileLocked(id, file)
 }
@@ -160,10 +178,43 @@ func newAEAD(key []byte) (cipher.AEAD, error) {
 // the encrypted password.
 type credentialsFile struct {
 	fxa.SavedTokens
-	Password string `json:"password,omitempty"`
+	Password            string `json:"password,omitempty"`
+	needsTokenMigration bool   `json:"-"`
 }
 
 func (s *Store) readCredentialsFileLocked(id string) (credentialsFile, error) {
+	file, err := s.readCredentialsFileRawLocked(id)
+	if err != nil {
+		return file, err
+	}
+	key, keyErr := s.existingSecretKeyLocked()
+	if keyErr != nil && (strings.HasPrefix(file.AccessToken, tokenPrefix) || strings.HasPrefix(file.RefreshToken, tokenPrefix)) {
+		return file, keyErr
+	}
+	for _, token := range []*string{&file.AccessToken, &file.RefreshToken} {
+		if *token == "" {
+			continue
+		}
+		if strings.HasPrefix(*token, tokenPrefix) {
+			plain, err := decryptToken(key, *token)
+			if err != nil {
+				return file, fmt.Errorf("decrypting credentials of account %s: %w", id, err)
+			}
+			*token = plain
+		} else {
+			file.needsTokenMigration = true
+		}
+	}
+	if file.needsTokenMigration {
+		if err := s.writeCredentialsFileLocked(id, file); err != nil {
+			return file, fmt.Errorf("encrypting stored tokens for account %s: %w", id, err)
+		}
+		file.needsTokenMigration = false
+	}
+	return file, nil
+}
+
+func (s *Store) readCredentialsFileRawLocked(id string) (credentialsFile, error) {
 	var file credentialsFile
 	data, err := os.ReadFile(filepath.Join(s.dir, id, credentialsFileName))
 	if err != nil {
@@ -176,9 +227,50 @@ func (s *Store) readCredentialsFileLocked(id string) (credentialsFile, error) {
 }
 
 func (s *Store) writeCredentialsFileLocked(id string, file credentialsFile) error {
+	key, err := s.secretKeyLocked()
+	if err != nil {
+		return err
+	}
+	if file.AccessToken != "" {
+		file.AccessToken, err = encryptToken(key, file.AccessToken)
+		if err != nil {
+			return err
+		}
+	}
+	if file.RefreshToken != "" {
+		file.RefreshToken, err = encryptToken(key, file.RefreshToken)
+		if err != nil {
+			return err
+		}
+	}
+	file.needsTokenMigration = false
 	data, err := json.MarshalIndent(file, "", "  ")
 	if err != nil {
 		return err
 	}
 	return securefile.WritePrivate(filepath.Join(s.dir, id, credentialsFileName), append(data, '\n'))
+}
+
+func (s *Store) existingSecretKeyLocked() ([]byte, error) {
+	data, err := os.ReadFile(filepath.Join(s.dir, secretKeyFileName))
+	if err != nil {
+		return nil, err
+	}
+	key, err := hex.DecodeString(strings.TrimSpace(string(data)))
+	if err != nil || len(key) != 32 {
+		return nil, fmt.Errorf("%s is damaged; sign in again", secretKeyFileName)
+	}
+	return key, nil
+}
+
+func encryptToken(key []byte, token string) (string, error) {
+	sealed, err := encryptPassword(key, token)
+	if err != nil {
+		return "", err
+	}
+	return tokenPrefix + strings.TrimPrefix(sealed, passwordPrefix), nil
+}
+
+func decryptToken(key []byte, token string) (string, error) {
+	return decryptPassword(key, passwordPrefix+strings.TrimPrefix(token, tokenPrefix))
 }

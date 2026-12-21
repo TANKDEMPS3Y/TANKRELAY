@@ -154,14 +154,16 @@ func (s *session) route() error {
 		return err
 	}
 	s.filters = filters
-	go s.watch()
+	// Capture the session's interval before publishing its routed state. The
+	// watcher may start after this session has already been closed.
+	go s.watch(adapterCheck)
 	return nil
 }
 
 // watch ends the session when the adapter goes away (disabled in the
 // network settings, or removed), so the core can tell the user.
-func (s *session) watch() {
-	t := time.NewTicker(adapterCheck)
+func (s *session) watch(interval time.Duration) {
+	t := time.NewTicker(interval)
 	defer t.Stop()
 	for {
 		select {

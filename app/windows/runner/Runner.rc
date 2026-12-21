@@ -52,7 +52,11 @@ END
 
 // Icon with lowest ID value placed first to ensure application icon
 // remains consistent on all systems.
+#ifdef TANK_RELAY_LOGIN
+IDI_APP_ICON            ICON                    "resources\\tank_relay_login.ico"
+#else
 IDI_APP_ICON            ICON                    "resources\\app_icon.ico"
+#endif
 
 
 /////////////////////////////////////////////////////////////////////////////
@@ -90,12 +94,19 @@ BEGIN
         BLOCK "040904e4"
         BEGIN
             VALUE "CompanyName", "Arman" "\0"
+#ifdef TANK_RELAY_LOGIN
+            VALUE "FileDescription", "TANK Relay Login" "\0"
+            VALUE "InternalName", "TANK-Relay-Login" "\0"
+            VALUE "OriginalFilename", "TANK-Relay-Login.exe" "\0"
+            VALUE "ProductName", "TANK Relay Login" "\0"
+#else
             VALUE "FileDescription", "Arman VPN" "\0"
-            VALUE "FileVersion", VERSION_AS_STRING "\0"
             VALUE "InternalName", "arman-vpn" "\0"
-            VALUE "LegalCopyright", "Copyright (C) 2026 Arman" "\0"
             VALUE "OriginalFilename", "arman-vpn.exe" "\0"
             VALUE "ProductName", "Arman VPN" "\0"
+#endif
+            VALUE "FileVersion", VERSION_AS_STRING "\0"
+            VALUE "LegalCopyright", "Copyright (C) 2026 Arman" "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"
         END
     END

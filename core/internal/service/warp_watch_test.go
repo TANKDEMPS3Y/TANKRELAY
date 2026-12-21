@@ -99,13 +99,19 @@ func TestWarpStrikeNeedsWarpToGetThrough(t *testing.T) {
 // started at once.
 func TestWarpDirectCheckForgetsStrikes(t *testing.T) {
 	d := startFakeWarp(t, "ready", time.Minute)
+	d.mu.Lock()
 	d.cfg.Network.WarpEnabled = true
+	d.mu.Unlock()
 	memory := evasion.NetworkMemory()
 	memory.Note(warpDir, "AS1", false)
-	d.engine = &proxyEngine{}
-	d.engine.selected = proxy.Candidate{Addr: "server.example:443"}
+	d.mu.Lock()
+	d.engine = &proxyEngine{selected: proxy.Candidate{Addr: "server.example:443"}}
+	d.mu.Unlock()
 	oldEvery, oldReaches := directCheckEvery, directReaches
-	t.Cleanup(func() { directCheckEvery, directReaches = oldEvery, oldReaches })
+	t.Cleanup(func() {
+		d.stopBackground()
+		directCheckEvery, directReaches = oldEvery, oldReaches
+	})
 	directCheckEvery = 20 * time.Millisecond
 	var reach atomic.Bool
 	directReaches = func(string) bool { return reach.Load() }
@@ -129,10 +135,10 @@ func TestWarpDirectCheckForgetsStrikes(t *testing.T) {
 }
 
 // fakeCarries makes WARP's check answer ok.
-func fakeCarries(t *testing.T, ok bool) {
+func fakeCarries(t *testing.T, d *Daemon, ok bool) {
 	t.Helper()
 	old := warpCarries
-	t.Cleanup(func() { warpCarries = old })
+	t.Cleanup(func() { d.stopBackground(); warpCarries = old })
 	warpCarries = func() (bool, string) { return ok, "test" }
 }
 
@@ -141,7 +147,7 @@ func fakeCarries(t *testing.T, ok bool) {
 func TestWatchStopsWarpThatCarriesNothing(t *testing.T) {
 	d := startFakeWarp(t, "ready", time.Minute)
 	d.cfg.Network.WarpEnabled = true
-	fakeCarries(t, false)
+	fakeCarries(t, d, false)
 	if d.blameServer(errors.New("i/o timeout")) {
 		t.Fatal("a server blamed while WARP was not checked")
 	}
@@ -157,7 +163,7 @@ func TestWatchStopsWarpThatCarriesNothing(t *testing.T) {
 func TestWatchBlamesServerWhenWarpCarries(t *testing.T) {
 	d := startFakeWarp(t, "ready", time.Minute)
 	d.cfg.Network.WarpEnabled = true
-	fakeCarries(t, true)
+	fakeCarries(t, d, true)
 	if d.blameServer(errors.New("i/o timeout")) {
 		t.Fatal("a server blamed before WARP was checked")
 	}

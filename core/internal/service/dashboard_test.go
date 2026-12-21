@@ -42,6 +42,7 @@ func newTestDaemon(t *testing.T) *Daemon {
 	// Every engine start checks the proxy address first; a copy of the
 	// program running on the default port must not change a test.
 	d.cfg.Proxy.Listen = "127.0.0.1:0"
+	t.Cleanup(d.stopBackground)
 	return d
 }
 

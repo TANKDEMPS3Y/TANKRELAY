@@ -3,15 +3,21 @@ package main
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
+	"net/http"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 	"time"
 
 	"golang.org/x/term"
 
+	"github.com/armanlife/arman-vpn-client/core/internal/accountbridge"
 	"github.com/armanlife/arman-vpn-client/core/internal/accounts"
 	"github.com/armanlife/arman-vpn-client/core/internal/config"
 	"github.com/armanlife/arman-vpn-client/core/internal/fxa"
@@ -19,11 +25,22 @@ import (
 	"github.com/armanlife/arman-vpn-client/core/internal/logx"
 	"github.com/armanlife/arman-vpn-client/core/internal/proxy"
 	"github.com/armanlife/arman-vpn-client/core/internal/service"
+	xproxy "golang.org/x/net/proxy"
 )
 
 // runAddAccount signs in interactively and stores the account at the end
 // of the priority order.
 func runAddAccount(paths service.DataPaths) error {
+	lock, err := service.LockAccountRuntime(paths)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	configLock, err := config.LockManagement(paths.Config)
+	if err != nil {
+		return err
+	}
+	defer configLock.Close()
 	// A one-shot command: its own lines only, not the service's log.
 	logx.SetOutput(io.Discard)
 	cfg, err := service.LoadConfig(paths, false)
@@ -88,14 +105,19 @@ func runAddAccount(paths service.DataPaths) error {
 func runListAccounts(paths service.DataPaths) error {
 	// A one-shot command: its own lines only, not the service's log.
 	logx.SetOutput(io.Discard)
-	cfg, err := service.LoadConfig(paths, false)
+	cfg, err := config.ReadForManagement(paths.Config)
 	if err != nil {
 		return err
 	}
-	store, _, err := service.OpenAccounts(paths, &cfg)
+	store, err := accounts.OpenStore(paths.Dir)
 	if err != nil {
 		return err
 	}
+	list, err := store.List()
+	if err != nil {
+		return err
+	}
+	service.ReconcileAccountOrder(&cfg, list)
 	var all []string
 	enabled := make(map[string]bool)
 	for _, ref := range cfg.Accounts.Order {
@@ -111,13 +133,214 @@ func runListAccounts(paths service.DataPaths) error {
 	return nil
 }
 
+func runRemoveAccount(paths service.DataPaths, id string) error {
+	logx.SetOutput(io.Discard)
+	lock, err := service.LockAccountRuntime(paths)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	configLock, err := config.LockManagement(paths.Config)
+	if err != nil {
+		return err
+	}
+	defer configLock.Close()
+	cfg, err := config.ReadForManagement(paths.Config)
+	if err != nil {
+		return err
+	}
+	store, err := accounts.OpenStore(paths.Dir)
+	if err != nil {
+		return err
+	}
+	acc, err := store.Get(id)
+	if err != nil {
+		return fmt.Errorf("account ID %q was not found: %w", id, err)
+	}
+	if err := store.Remove(acc.ID); err != nil {
+		return fmt.Errorf("removing account %s: %w", acc.ID, err)
+	}
+	list, err := store.List()
+	if err != nil {
+		return err
+	}
+	if _, changed := service.ReconcileAccountOrder(&cfg, list); changed {
+		if err := config.SetAccountOrderLocked(paths.Config, cfg.Accounts.Order); err != nil {
+			return fmt.Errorf("account removed, but saving account order failed: %w", err)
+		}
+	}
+	fmt.Printf("Account removed: %s (id %s)\n", acc.Name(), acc.ID)
+	return nil
+}
+
+func runTestAccount(paths service.DataPaths, selector string) error {
+	logx.SetOutput(io.Discard)
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+	acc, usage, err := service.CheckAccount(ctx, paths, selector)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("Account test passed: %s (id %s)\n", acc.Name(), acc.ID)
+	fmt.Printf("Quota: %s\n", accounts.FormatUsage(usage))
+	return nil
+}
+
+func runSetPublicIP(paths service.DataPaths, value string) error {
+	value = strings.TrimSpace(value)
+	if err := config.ValidatePublicIP(value); err != nil {
+		return err
+	}
+	if err := config.SetPublicIP(paths.Config, value); err != nil {
+		return err
+	}
+	if value == "" {
+		fmt.Println("Public IP cleared")
+	} else {
+		fmt.Printf("Public IP saved: %s\n", value)
+	}
+	return nil
+}
+
+func runGetPublicIP(paths service.DataPaths) error {
+	cfg, err := config.ReadForManagement(paths.Config)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("public_ip=%s\n", cfg.PublicIP)
+	return nil
+}
+
+type exitLocation struct {
+	IP      string `json:"ip"`
+	Country string `json:"country"`
+}
+
+// runCheckSOCKS5 verifies a real HTTPS request through the selected local
+// listener. The endpoint reports the observed egress IP and country; an open
+// TCP port alone never counts as a successful proxy test.
+func runCheckSOCKS5(paths service.DataPaths, address string, out io.Writer) error {
+	host, _, err := net.SplitHostPort(address)
+	if err != nil {
+		return fmt.Errorf("invalid SOCKS5 address %q: %w", address, err)
+	}
+	if !isLoopbackSOCKS5Host(host) {
+		return errors.New("SOCKS5 checks are restricted to a local loopback listener")
+	}
+	cfg, err := config.ReadForManagement(paths.Config)
+	if err != nil {
+		return err
+	}
+	var auth *xproxy.Auth
+	if cfg.Proxy.Username != "" || cfg.Proxy.Password != "" {
+		auth = &xproxy.Auth{User: cfg.Proxy.Username, Password: cfg.Proxy.Password}
+	}
+	dialer, err := xproxy.SOCKS5("tcp", address, auth, &net.Dialer{Timeout: 8 * time.Second})
+	if err != nil {
+		return fmt.Errorf("creating SOCKS5 client: %w", err)
+	}
+	contextDialer, ok := dialer.(xproxy.ContextDialer)
+	if !ok {
+		return errors.New("SOCKS5 client does not support cancellation")
+	}
+	transport := &http.Transport{DialContext: contextDialer.DialContext, ForceAttemptHTTP2: true}
+	defer transport.CloseIdleConnections()
+	client := &http.Client{Transport: transport, Timeout: 20 * time.Second}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://ipinfo.io/json", nil)
+	if err != nil {
+		return err
+	}
+	response, err := client.Do(request)
+	if err != nil {
+		return fmt.Errorf("SOCKS5 request failed: %w", err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return fmt.Errorf("exit-IP service returned HTTP %s", response.Status)
+	}
+	var location exitLocation
+	if err := json.NewDecoder(io.LimitReader(response.Body, 64<<10)).Decode(&location); err != nil {
+		return fmt.Errorf("reading exit-IP response: %w", err)
+	}
+	if location.IP == "" || location.Country == "" {
+		return errors.New("exit-IP service did not return an IP and country")
+	}
+	fmt.Fprintf(out, "SOCKS5 request succeeded through %s\nExit IP: %s\nExit country: %s\n", address, location.IP, location.Country)
+	return nil
+}
+
+func isLoopbackSOCKS5Host(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+func runAccountPortal(paths service.DataPaths) error {
+	logx.SetOutput(io.Discard)
+	cfg, err := config.ReadForManagement(paths.Config)
+	if err != nil {
+		return err
+	}
+	if err := config.ValidatePublicIP(cfg.PublicIP); err != nil {
+		return fmt.Errorf("configured public IP: %w", err)
+	}
+	if strings.TrimSpace(cfg.PublicIP) == "" {
+		return errors.New("set the public or LAN IP first with tankrelay config set public-ip IP")
+	}
+
+	controlPath := accountbridge.ManagerControlPath(paths.Dir)
+	probeCtx, probeCancel := context.WithTimeout(context.Background(), time.Second)
+	managerRunning := accountbridge.PingManager(probeCtx, controlPath) == nil
+	probeCancel()
+	if !managerRunning {
+		runtimeLock, err := service.LockAccountRuntime(paths)
+		if err != nil {
+			return err
+		}
+		defer runtimeLock.Close()
+	}
+
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+	_, err = accountbridge.RunPortal(ctx, accountbridge.PortalOptions{
+		PublicIP: cfg.PublicIP,
+		Port:     8080,
+		Timeout:  accountbridge.DefaultSessionTimeout,
+		Output:   os.Stdout,
+		Import: func(importCtx context.Context, archive []byte) (accountbridge.TransferResult, error) {
+			result, importErr := service.ImportBridgeAccount(importCtx, paths, archive)
+			if importErr != nil {
+				var typed *service.BridgeImportError
+				if errors.As(importErr, &typed) {
+					return accountbridge.TransferResult{}, &accountbridge.ImportError{Code: typed.Code, Message: typed.Error()}
+				}
+				return accountbridge.TransferResult{}, &accountbridge.ImportError{Code: "import_failed", Message: importErr.Error()}
+			}
+			if managerRunning {
+				reloadCtx, reloadCancel := context.WithTimeout(importCtx, 5*time.Second)
+				reloadErr := accountbridge.ReloadManagerAccounts(reloadCtx, controlPath)
+				reloadCancel()
+				if reloadErr != nil {
+					return accountbridge.TransferResult{}, &accountbridge.ImportError{Code: "manager_reload_failed", Message: fmt.Sprintf("account was stored, but the running manager did not confirm reloading it: %v", reloadErr)}
+				}
+			}
+			return accountbridge.TransferResult{Email: result.Email, Added: result.Added, Updated: result.Updated}, nil
+		},
+	})
+	return err
+}
+
 // writeAccountList prints the accounts in order, one line each: the one in
 // use marked, its state, and its data.
 func writeAccountList(out io.Writer, p paint, list []accounts.Account, activeID string, enabled map[string]bool, threshold float64, now time.Time) {
 	const rule = "────────────────────────────────────────────────────────────────"
-	fmt.Fprintf(out, "\n  %s\n  %s\n", p.bold("Arman VPN accounts"), p.dim(rule))
+	fmt.Fprintf(out, "\n  %s\n  %s\n", p.bold("TANK Relay accounts"), p.dim(rule))
 	if len(list) == 0 {
-		fmt.Fprintf(out, "    No accounts yet. Add one: %s\n\n", p.cyan("arman-vpn add-account"))
+		fmt.Fprintln(out, "    No accounts yet. Browser login status: tankrelay accounts add")
 		return
 	}
 	width := 0
@@ -132,6 +355,7 @@ func writeAccountList(out io.Writer, p paint, list []accounts.Account, activeID 
 		}
 		state, color := accountState(acc, enabled[acc.ID], p)
 		fmt.Fprintf(out, "  %2d  %s %-*s  %s  %s\n", i+1, mark, width, acc.Name(), color(fmt.Sprintf("%-14s", state)), accountData(acc, now))
+		fmt.Fprintf(out, "       id: %s\n", acc.ID)
 	}
 	fmt.Fprintf(out, "  %s\n  %s in use %s the next account takes over at %g%% of its data\n\n",
 		p.dim(rule), p.green("●"), p.dim("·"), threshold)
@@ -321,7 +545,7 @@ func printBlockedHint(err error) {
 	}
 	fmt.Println()
 	fmt.Println("Mozilla's security check is refusing sign-ins from this program right now.")
-	fmt.Println("Tip: sign in with the browser in the Arman VPN app, then copy that")
+	fmt.Println("Tip: sign in with the browser in a TANK Relay compatible Core client, then copy that")
 	fmt.Println("device's data folder to this one.")
 	fmt.Println("Guide: " + accountTransferGuide)
 }
@@ -442,7 +666,7 @@ func statusLines(st service.TrayStatus, now time.Time) [][2]string {
 			}
 		}
 	} else if st.Accounts["total"] == 0 {
-		lines = append(lines, [2]string{"Account", "none yet: arman-vpn add-account"})
+		lines = append(lines, [2]string{"Account", "none yet: tankrelay (Add Firefox Account)"})
 	}
 	return lines
 }

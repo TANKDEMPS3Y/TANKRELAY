@@ -1,0 +1,32 @@
+[Unit]
+Description=Arman multi-country SOCKS5 proxy manager
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=arman-vpn
+Group=arman-vpn
+ExecStart=/usr/local/libexec/arman-proxy-manager -data-dir /var/lib/arman-proxy-manager
+UMask=0077
+Restart=on-failure
+RestartSec=5s
+KillSignal=SIGTERM
+TimeoutStopSec=30s
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+StateDirectory=arman-proxy-manager
+StateDirectoryMode=0700
+ReadWritePaths=/var/lib/arman-proxy-manager
+
+[Install]
+WantedBy=multi-user.target

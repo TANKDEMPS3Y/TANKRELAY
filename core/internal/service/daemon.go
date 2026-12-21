@@ -158,6 +158,7 @@ type Daemon struct {
 	stop        chan struct{}
 	stopOnce    sync.Once
 	finished    chan struct{}
+	background  backgroundWork
 	// LocalToken authorizes local clients (the tray) without the dashboard
 	// login; it is regenerated at every start and stored in the data folder.
 	localToken string
@@ -319,7 +320,7 @@ func NewDaemon(paths DataPaths, forceVerbose bool) (*Daemon, error) {
 	// A failure of WARP's, or of the network's, is not a server's.
 	d.failover.SetBlame(d.blameServer)
 	// The gateway WARP works with is kept for the operator (warp.go).
-	warp.SetOnReady(d.warpReady)
+	warp.SetOnReady(func() { d.backgroundTask(d.warpReady) })
 	warp.SetSNIFetch(fetchWarpSNI)
 	return d, nil
 }
@@ -338,6 +339,7 @@ func (d *Daemon) loadSavedLocations() {
 // Run starts the dashboard and supervises the proxy engine until Shutdown.
 func (d *Daemon) Run() error {
 	defer close(d.finished)
+	defer d.stopBackground()
 	cfg := d.config()
 	logx.Info("service starting version=%s profile=%s data_dir=%s accounts=%d switch_threshold=%g%%", version.Current, evasion.Name(), d.paths.Dir, d.mgr.Len(), cfg.Accounts.SwitchThresholdPercent)
 	// Which system a report came from (Android's app logs the device).
@@ -381,9 +383,9 @@ func (d *Daemon) Run() error {
 		logx.Warn("the dashboard is disabled in config.json (dashboard.enabled=false)")
 	}
 	d.applyRouting(d.config().Routing)
-	go d.runRoutingUpdates()
-	go d.watchNetwork()
-	go d.recordUsage()
+	d.backgroundTask(d.runRoutingUpdates)
+	d.backgroundTask(d.watchNetwork)
+	d.backgroundTask(d.recordUsage)
 	d.superviseEngine()
 	d.CloseTunListener()
 	d.signInProxy.close()

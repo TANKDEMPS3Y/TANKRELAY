@@ -28,6 +28,11 @@ class DesktopBridge {
                 WPARAM instance);
   ~DesktopBridge();
 
+#ifdef TANK_RELAY_LOGIN
+  const std::wstring& LoginTempDirectory() const { return login_temp_directory_; }
+  static void CleanupLoginTempDirectory(const std::wstring& directory);
+#endif
+
   DesktopBridge(const DesktopBridge&) = delete;
   DesktopBridge& operator=(const DesktopBridge&) = delete;
 
@@ -81,6 +86,9 @@ class DesktopBridge {
   // A second launch broadcasts it with this copy's instance key.
   UINT activate_;
   WPARAM instance_;
+#ifdef TANK_RELAY_LOGIN
+  std::wstring login_temp_directory_;
+#endif
 };
 
 #endif  // RUNNER_DESKTOP_BRIDGE_H_

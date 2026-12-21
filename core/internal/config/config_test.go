@@ -61,6 +61,33 @@ func TestLoadKeepsDefaultsForOmittedFields(t *testing.T) {
 	}
 }
 
+func TestPublicIPValidationAndPersistence(t *testing.T) {
+	for _, value := range []string{"", "203.0.113.8", "2001:4860:4860::8888", "192.168.1.2", "10.0.0.5", "172.20.1.2", "fd00::5", "100.64.0.1", "::ffff:100.64.0.1"} {
+		if err := ValidatePublicIP(value); err != nil {
+			t.Errorf("ValidatePublicIP(%q): %v", value, err)
+		}
+	}
+	for _, value := range []string{"not-an-ip", "0.0.0.0", "127.0.0.1", "::1", "fe80::1%eth0", "::ffff:127.0.0.1", "224.0.0.1"} {
+		if err := ValidatePublicIP(value); err == nil {
+			t.Errorf("ValidatePublicIP(%q) unexpectedly succeeded", value)
+		}
+	}
+
+	path := filepath.Join(t.TempDir(), FileName)
+	cfg := Default()
+	cfg.PublicIP = "2001:4860:4860::8888"
+	if err := Save(path, cfg); err != nil {
+		t.Fatal(err)
+	}
+	got, _, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.PublicIP != cfg.PublicIP {
+		t.Fatalf("public IP changed after reload: got %q want %q", got.PublicIP, cfg.PublicIP)
+	}
+}
+
 // A relay set before network.api_relay_enabled existed stays in use; one
 // turned off keeps its address.
 func TestRelayEnabledByDefault(t *testing.T) {

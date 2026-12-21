@@ -9,6 +9,7 @@ import '../core/core_api.dart';
 import '../core/core_controller.dart';
 import '../core/models.dart';
 import '../l10n/app_localizations.dart';
+import 'account_bridge.dart';
 import 'widgets.dart';
 
 /// A backup file: the core's data folder (accounts and settings) as a
@@ -26,6 +27,8 @@ const _zip = XTypeGroup(
   ],
   uniformTypeIdentifiers: ['public.zip-archive'],
 );
+
+enum _BackupAction { export, import, bridge }
 
 /// The accounts page's "more" button, beside Add account: save a backup,
 /// or add the accounts of one.
@@ -113,16 +116,31 @@ class BackupMenuButton extends StatelessWidget {
     }
   }
 
+  Future<void> _bridge(BuildContext context) async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => Directionality(
+          textDirection: TextDirection.ltr,
+          child: AccountBridgePage(core: core),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final l = AppLocalizations.of(context);
     // The tooltip is Flutter's own "Show menu", in the app's language.
-    return PopupMenuButton<bool>(
+    return PopupMenuButton<_BackupAction>(
       icon: const Icon(Icons.more_vert_rounded),
-      onSelected: (export) => export ? _export(context) : _import(context),
+      onSelected: (action) => switch (action) {
+        _BackupAction.export => _export(context),
+        _BackupAction.import => _import(context),
+        _BackupAction.bridge => _bridge(context),
+      },
       itemBuilder: (context) => [
         PopupMenuItem(
-          value: true,
+          value: _BackupAction.export,
           child: ListTile(
             contentPadding: EdgeInsets.zero,
             leading: const Icon(Icons.save_alt_rounded),
@@ -130,11 +148,19 @@ class BackupMenuButton extends StatelessWidget {
           ),
         ),
         PopupMenuItem(
-          value: false,
+          value: _BackupAction.import,
           child: ListTile(
             contentPadding: EdgeInsets.zero,
             leading: const Icon(Icons.file_open_outlined),
             title: Text(l.backupImport),
+          ),
+        ),
+        const PopupMenuItem(
+          value: _BackupAction.bridge,
+          child: ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: Icon(Icons.sync_alt_rounded),
+            title: Text('Send an account to TANK Relay'),
           ),
         ),
       ],

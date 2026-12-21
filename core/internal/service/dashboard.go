@@ -59,7 +59,10 @@ const (
 // sessionLifetime, until the username or password changes (which signs
 // everyone out) or it is signed out.
 type dashboardServer struct {
-	d *Daemon
+	d             *Daemon
+	loginOnly     bool // immutable before start; exposes no VPN or direct-password API
+	loginRequests sync.WaitGroup
+	loginClosing  bool // guarded by mu; no Add after shutdown begins
 
 	mu       sync.Mutex
 	server   *http.Server
@@ -190,6 +193,9 @@ func (s *dashboardServer) close() {
 const appPath = "/app/"
 
 func (s *dashboardServer) handler() http.Handler {
+	if s.loginOnly {
+		return s.loginHandler()
+	}
 	mux := http.NewServeMux()
 	static, _ := fs.Sub(webFiles, "web")
 	mux.Handle("GET "+appPath, http.StripPrefix(appPath, http.FileServerFS(static)))
@@ -223,6 +229,8 @@ func (s *dashboardServer) handler() http.Handler {
 	mux.HandleFunc("POST /api/accounts/{id}/refresh", s.handleAccountRefresh)
 	mux.HandleFunc("DELETE /api/accounts/{id}", s.handleAccountRemove)
 	mux.HandleFunc("GET /api/backup", s.handleBackupExport)
+	mux.HandleFunc("GET /api/backup/account/{id}", s.handleAccountBackupExport)
+	mux.HandleFunc("POST /api/account-bridge/transfer", s.handleAccountBridge)
 	mux.HandleFunc("POST /api/backup/inspect", s.handleBackupInspect)
 	mux.HandleFunc("POST /api/backup/import", s.handleBackupImport)
 

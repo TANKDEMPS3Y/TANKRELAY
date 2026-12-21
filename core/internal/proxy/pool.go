@@ -93,6 +93,39 @@ func (p *proxySessionPool) OpenTunnel(authority string) (net.Conn, error) {
 	return p.openTunnel(authority, "")
 }
 
+// IsAlive also retires dead slots immediately. A slot whose keepalive failed
+// is replenished in the background even when no SOCKS client is making
+// requests; false tells the controller to replace the whole pool when none
+// of its sessions remain usable.
+func (p *proxySessionPool) IsAlive() bool {
+	if p == nil {
+		return false
+	}
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return false
+	}
+	sessions := append([]*pooledProxySession(nil), p.sessions...)
+	p.mu.Unlock()
+
+	alive := false
+	for i, pooled := range sessions {
+		if pooled == nil {
+			continue
+		}
+		if _, ok := pooled.acquire(); ok {
+			alive = true
+			pooled.release()
+			continue
+		}
+		if pooled.needsRetire() {
+			p.retireSlot(i, pooled)
+		}
+	}
+	return alive
+}
+
 func (p *proxySessionPool) OpenTunnelForClient(authority, clientKey string) (net.Conn, error) {
 	return p.openTunnel(authority, clientKey)
 }

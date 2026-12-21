@@ -104,7 +104,10 @@ func newHarness(t *testing.T, cfg Config) *harness {
 	h.s.allowed = func(c net.Conn) bool { return !h.stranger.Load() }
 	h.ln = newPipeListener()
 	go func() { _ = h.s.Serve(h.ln) }()
-	t.Cleanup(h.s.Close)
+	t.Cleanup(func() {
+		h.s.Close()
+		h.s.wait()
+	})
 	return h
 }
 

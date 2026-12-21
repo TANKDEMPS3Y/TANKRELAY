@@ -22,6 +22,15 @@ void main() {
     final first = 'ab' * 32;
     final second = 'cd' * 32;
 
+    test('hook is top-level and limited to Mozilla account origins', () {
+      final script = FxaWebChannel.hookJs('postMessage(o);');
+      expect(script, contains('window.top !== window'));
+      expect(script, contains('https://accounts.firefox.com'));
+      expect(script, contains('https://accounts.mozilla.org'));
+      expect(script, isNot(contains('http://accounts.firefox.com')));
+      expect(script, isNot(contains('document-start-password')));
+    });
+
     setUp(() {
       replies = [];
       sessions = [];

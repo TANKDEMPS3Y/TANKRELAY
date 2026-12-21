@@ -260,7 +260,7 @@ func (d *Daemon) wake(e *proxyEngine, why wakeReason) error {
 	// The line "connected to Mozilla" (connectEngine) already says it.
 	logx.Debug("proxy connected for its first use account=%s took=%s", logx.Email(d.pool.ActiveName()), time.Since(started).Round(time.Millisecond))
 	if why != wakeForTest {
-		go d.autoTest(e, "proxy connected")
+		d.backgroundTask(func() { d.autoTest(e, "proxy connected") })
 	}
 	d.registerDevices()
 	return nil
@@ -272,10 +272,12 @@ func (d *Daemon) wake(e *proxyEngine, why wakeReason) error {
 // sends Mozilla nothing.
 func (d *Daemon) registerDevices() {
 	d.devicesOnce.Do(func() {
-		go func() {
+		d.backgroundTask(func() {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
+			stopped := make(chan struct{})
 			go func() {
+				defer close(stopped)
 				select {
 				case <-d.stop:
 					cancel()
@@ -283,7 +285,9 @@ func (d *Daemon) registerDevices() {
 				}
 			}()
 			d.pool.EnsureDevices(ctx)
-		}()
+			cancel()
+			<-stopped
+		})
 	})
 }
 

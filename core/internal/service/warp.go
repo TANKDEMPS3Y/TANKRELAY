@@ -283,7 +283,7 @@ func (d *Daemon) idleWarp() {
 	if warp.Default.Address() == "" {
 		return
 	}
-	go func() {
+	d.backgroundTask(func() {
 		deadline := time.Now().Add(warpIdleGrace)
 		tick := time.NewTicker(warpIdleCheck)
 		defer tick.Stop()
@@ -307,7 +307,7 @@ func (d *Daemon) idleWarp() {
 			d.endIdleWarp(gen, why)
 			return
 		}
-	}()
+	})
 }
 
 // endIdleWarp stops WARP kept by idleWarp (gen), unless the proxy was

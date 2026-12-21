@@ -47,6 +47,33 @@ func TestProxyControllerRebuildsKeepAliveDeadSession(t *testing.T) {
 	}
 }
 
+func TestProxyControllerRecoversDeadSessionWithoutClientTraffic(t *testing.T) {
+	dead := newMortalProxySession()
+	fresh := newMortalProxySession()
+	controller := &Controller{
+		current: &managedSession{
+			session:   dead,
+			expiresAt: time.Now().Add(10 * time.Minute),
+			accepting: true,
+		},
+	}
+	controller.refreshSession = func() error {
+		controller.swapSession(fresh, "fresh-token", time.Now().Add(20*time.Minute))
+		return nil
+	}
+	dead.alive.Store(false)
+
+	if err := controller.RecoverIfUnhealthy(); err != nil {
+		t.Fatalf("background recovery returned error: %v", err)
+	}
+	if controller.current.session != fresh {
+		t.Fatal("background recovery did not replace the dead session")
+	}
+	if dead.openCount.Load() != 0 || fresh.openCount.Load() != 0 {
+		t.Fatalf("background recovery opened client tunnels: old=%d fresh=%d", dead.openCount.Load(), fresh.openCount.Load())
+	}
+}
+
 func TestProxyControllerSwapDrainsOldSession(t *testing.T) {
 	t.Parallel()
 

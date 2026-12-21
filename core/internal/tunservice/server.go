@@ -76,6 +76,7 @@ type Server struct {
 	allowed func(net.Conn) bool
 
 	mu       sync.Mutex
+	connWG   sync.WaitGroup
 	session  *session
 	closing  bool
 	listener net.Listener
@@ -140,9 +141,24 @@ func (s *Server) Serve(ln net.Listener) error {
 			}
 			return err
 		}
-		go s.serveConn(raw)
+		s.mu.Lock()
+		if s.closing {
+			s.mu.Unlock()
+			_ = raw.Close()
+			return nil
+		}
+		s.connWG.Add(1)
+		s.mu.Unlock()
+		go func() {
+			defer s.connWG.Done()
+			s.serveConn(raw)
+		}()
 	}
 }
+
+// wait waits for client handlers after Close has prevented new handlers from
+// starting. Close itself does not wait because a handler may request shutdown.
+func (s *Server) wait() { s.connWG.Wait() }
 
 // Close ends the session, the connections, and Serve.
 func (s *Server) Close() {

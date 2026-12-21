@@ -1,3 +1,5 @@
+> Это документация исходного проекта Arman VPN. Для **TANK Relay** используйте [руководство продукта](../../README.md) и [инструкцию по установке](../../INSTALLATION.md). Команды ниже относятся к самостоятельному Core.
+
 <div align="center">
 
 [🇺🇸 English](../../README.md) &nbsp;/&nbsp; [🇮🇷 فارسی](README_fa.md) &nbsp;/&nbsp; [🇨🇳 简体中文](README_zh.md) &nbsp;/&nbsp; **🇷🇺 Русский**

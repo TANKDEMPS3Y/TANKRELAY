@@ -1,202 +1,139 @@
-<div align="center">
+# TANK Relay
 
-**🇺🇸 English** &nbsp;/&nbsp; [🇨🇳 简体中文](docs/readme/README_zh.md) &nbsp;/&nbsp; [🇷🇺 Русский](docs/readme/README_ru.md) &nbsp;/&nbsp; [🇮🇷 فارسی](docs/readme/README_fa.md)
+TANK Relay is a lightweight multi-country SOCKS5 relay manager. It runs one
+independent controller and one loopback listener for each enabled country,
+using a networking engine for Firefox Account and
+Mozilla proxy integration.
 
-</div>
-<br>
+TANK Relay is an independent project. Mozilla does not make, own, sponsor, or
+endorse TANK Relay.
 
-<p align="center"><img src="docs/images/logo.png" width="128" alt="Arman VPN"></p>
+## Features
 
-<h1 align="center">Arman VPN</h1>
+- One process with an independent supervisor for every country.
+- Fixed ports `9080` through `9129` for the 50 supported country codes.
+- SOCKS5 listeners bound only to `127.0.0.1`.
+- Independent retry and recovery for country failures.
+- Persistent country selection, including an explicit zero-country state.
+- Shared account pool with serialized account acquisition.
+- AES-256-GCM encryption for passwords and OAuth tokens.
+- Legacy token migration and safe handling of a missing encryption key.
+- Systemd service runs as root and uses private runtime directories; installers
+  do not create a separate Linux service account.
+- Monochrome terminal administration through `tankrelay`.
+- A temporary, encrypted Windows-to-Linux account bridge using the existing
+  Mozilla browser sign-in and native account backup/import format.
+- A focused Windows 10/11 AMD64 portable **TANK Relay Login** for account
+  transfer without starting the VPN client.
 
-<p align="center"><b>Unofficial project.</b> Arman VPN is an independent project. It is not made, owned, sponsored, or endorsed by Mozilla, and is not affiliated with Mozilla in any way. See the <a href="#disclaimer">disclaimer</a>.</p>
+## Install on Ubuntu Linux
 
-<div align="center">
+Release packages target AMD64 and ARM64 and are accepted by the installer on
+Ubuntu Server 22.04, 24.04, and 26.04. They include statically linked Linux
+Core and manager binaries, the interactive CLI, systemd unit, configuration,
+country map, migration script, docs, and license notices. Ubuntu `systemd`,
+`ca-certificates`, `passwd`, `util-linux`, `coreutils`, `gawk`, `grep`,
+`iproute2`, and `tar` are required.
 
-[![Downloads](https://img.shields.io/github/downloads/armanlife/arman-vpn-client/total?style=flat-square&logo=github&label=Downloads)](https://github.com/armanlife/arman-vpn-client/releases)
-[![Last Version](https://img.shields.io/github/v/release/armanlife/arman-vpn-client?style=flat-square&label=Version)](https://github.com/armanlife/arman-vpn-client/releases/latest)
-[![License](https://img.shields.io/github/license/armanlife/arman-vpn-client?style=flat-square&label=License)](LICENSE)
-[![Telegram](https://img.shields.io/badge/Telegram-ArmanVPNClient-26A5E4?style=flat-square&logo=telegram&logoColor=white)](https://t.me/ArmanVPNClient)
-
-</div>
-
-## What is Arman VPN?
-
-**Arman VPN** is a free, open-source VPN that works with a Firefox Account. It carries your internet traffic through Mozilla's servers, on **Fastly**'s infrastructure, over secure **HTTP/1.1, HTTP/2, and HTTP/3** tunnels.
-
-For **Android, Windows, macOS, and Linux**; completely free, with no ads.
-
-<p align="center"><a href="https://raw.githubusercontent.com/armanlife/arman-vpn-client/main/docs/screenshots/main.webp" target="_blank"><img src="docs/screenshots/main.webp" width="720" alt="Arman VPN"></a></p>
-
-## 🚀 Main features
-
-✈️ Cross-platform: Android, Windows, macOS, and Linux
-
-📺 Android TV: works with the remote control
-
-⭐ Very easy to use, with a simple interface
-
-🆓 Free: 50 GB a month for every Firefox Account
-
-🌐 Mozilla's servers: choose a country with a ping test, or let the app pick the best server
-
-⚡ Fast, stable connections over HTTP/1.1, HTTP/2, and HTTP/3
-
-🦊 Looks like Firefox: connections to Mozilla start with Firefox's own TLS fingerprint (uTLS)
-
-🔀 Smart routing (split tunneling): choose the sites and apps that skip the VPN
-
-🧱 If your network blocks the connection: TLS fragmentation, upstream SOCKS5 proxy, and a [relay server](docs/relay/README.md)
-
-💾 Backup and import: your accounts and settings in one file, for another device or a server
-
-⚙️ Advanced connection options: IPv4, IPv6, or dual-stack, and a custom MTU
-
-🔒 Encrypted DNS (DNS over HTTPS)
-
-🌍 15 languages, including English, Persian, Chinese, and Russian
-
-🌙 Light and dark themes
-
-🛡 Open source, secure, and community-driven
-
-🔄 Automatic updates
-
-## 📸 Screenshots
-
-<p align="center">
-<img src="docs/screenshots/phone_01.webp" width="240" alt="Home">&nbsp;&nbsp;
-<img src="docs/screenshots/phone_02.webp" width="240" alt="Servers">&nbsp;&nbsp;
-<img src="docs/screenshots/phone_03.webp" width="240" alt="Settings">
-</p>
-
-## 📥 Download
-
-<table>
-<thead>
-<tr><th>System</th><th>Download</th></tr>
-</thead>
-<tbody>
-<tr><td>Android</td><td><a href="https://github.com/armanlife/arman-vpn-client/releases/latest/download/Arman-VPN-Android-universal.apk"><img src="https://img.shields.io/badge/APK-Universal-1a7f37?logo=android&logoColor=white" alt="APK Universal"></a><br><a href="https://github.com/armanlife/arman-vpn-client/releases/latest/download/Arman-VPN-Android-arm64-v8a.apk"><img src="https://img.shields.io/badge/APK-ARMv8-2da44e?logo=android&logoColor=white" alt="APK ARMv8"></a><br><a href="https://github.com/armanlife/arman-vpn-client/releases/latest/download/Arman-VPN-Android-armeabi-v7a.apk"><img src="https://img.shields.io/badge/APK-ARMv7-4ac26b?logo=android&logoColor=white" alt="APK ARMv7"></a><br><a href="https://github.com/armanlife/arman-vpn-client/releases/latest/download/Arman-VPN-Android-x86_64.apk"><img src="https://img.shields.io/badge/APK-x64-6fdd8b?logo=android&logoColor=white" alt="APK x64"></a></td></tr>
-<tr><td>Android TV</td><td><a href="https://github.com/armanlife/arman-vpn-client/releases/latest/download/Arman-VPN-Android-universal.apk"><img src="https://img.shields.io/badge/APK-Universal-1a7f37?logo=android&logoColor=white" alt="APK Universal"></a></td></tr>
-<tr><td>Windows</td><td><a href="https://github.com/armanlife/arman-vpn-client/releases/latest/download/Arman-VPN-Windows-Setup-x64.exe"><img src="https://img.shields.io/badge/Setup-x64-0550ae?logo=windows&logoColor=white" alt="Setup x64"></a><br><a href="https://github.com/armanlife/arman-vpn-client/releases/latest/download/Arman-VPN-Windows-x64.zip"><img src="https://img.shields.io/badge/Portable-x64-0969da" alt="Portable x64"></a></td></tr>
-<tr><td>macOS</td><td><a href="https://github.com/armanlife/arman-vpn-client/releases/latest/download/Arman-VPN-macOS.dmg"><img src="https://img.shields.io/badge/DMG-Universal-24292f?logo=apple&logoColor=white" alt="DMG Universal"></a></td></tr>
-<tr><td rowspan="3">Linux</td><td><a href="https://github.com/armanlife/arman-vpn-client/releases/latest/download/Arman-VPN-Linux-x86_64.AppImage"><img src="https://img.shields.io/badge/AppImage-x86__64-d1580a?logo=linux&logoColor=white" alt="AppImage x86_64"></a><br><a href="https://github.com/armanlife/arman-vpn-client/releases/latest/download/Arman-VPN-Linux-aarch64.AppImage"><img src="https://img.shields.io/badge/AppImage-ARM64-d1580a?logo=linux&logoColor=white" alt="AppImage ARM64"></a></td></tr>
-<tr><td><a href="https://github.com/armanlife/arman-vpn-client/releases/latest/download/Arman-VPN-Linux-amd64.deb"><img src="https://img.shields.io/badge/DEB-amd64-a80030?logo=debian&logoColor=white" alt="DEB amd64"></a><br><a href="https://github.com/armanlife/arman-vpn-client/releases/latest/download/Arman-VPN-Linux-arm64.deb"><img src="https://img.shields.io/badge/DEB-ARM64-a80030?logo=debian&logoColor=white" alt="DEB ARM64"></a><br><a href="https://github.com/armanlife/arman-vpn-client/releases/latest/download/Arman-VPN-Linux-x86_64.rpm"><img src="https://img.shields.io/badge/RPM-x86__64-294172?logo=fedora&logoColor=white" alt="RPM x86_64"></a><br><a href="https://github.com/armanlife/arman-vpn-client/releases/latest/download/Arman-VPN-Linux-aarch64.rpm"><img src="https://img.shields.io/badge/RPM-ARM64-294172?logo=fedora&logoColor=white" alt="RPM ARM64"></a></td></tr>
-<tr><td><a href="https://github.com/armanlife/arman-vpn-client/releases/latest/download/arman-vpn-core-linux-amd64.tar.gz"><img src="https://img.shields.io/badge/Core-amd64-f0883e?logo=linux&logoColor=white" alt="Core amd64"></a><br><a href="https://github.com/armanlife/arman-vpn-client/releases/latest/download/arman-vpn-core-linux-arm64.tar.gz"><img src="https://img.shields.io/badge/Core-ARM64-f0883e?logo=linux&logoColor=white" alt="Core ARM64"></a></td></tr>
-</tbody>
-</table>
-
-**Which file should I download?**
-
-- **Android:** if you are not sure, take **Universal**; it installs on every phone. **ARMv8** is for most of today's phones and is smaller.
-- **Windows:** **Setup** is a normal installer; **Portable** needs no install and runs from any folder.
-- **Linux:** the app for a desktop; **Core** (not for a desktop) for a server, managed from a web panel.
-- **A server, in Docker:** the core image from the same release tag. See [Docker](#docker).
-
-## 💻 Install and update on Linux and macOS
-
-> Windows and Android users don't need this section: take the installer from the "Download" table above.
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/armanlife/arman-vpn-client/main/install.sh | bash
+```sh
+tar -xzf tank-relay-linux-amd64.tar.gz
+cd tank-relay-linux-amd64
+sudo ./install.sh
+sudo tankrelay
 ```
 
-### 🌐 Web panel
+Use `tank-relay-linux-arm64.tar.gz` on ARM64. The installer checks Ubuntu
+version, host architecture, ELF machine IDs, package checksums, system
+utilities, CA certificates, and the systemd unit. The initial 22.04 failure
+was caused by an installer gate that accepted only Ubuntu 24.04; the gate now
+accepts the three requested LTS releases. The binaries were built with
+`CGO_ENABLED=0`; they have no glibc or OpenSSL shared-library dependency.
+Ubuntu 22.04 ARM64 native installation is still awaiting a safe native test.
+The source installer remains available as `sudo ./install.sh` from a complete
+worktree with Go installed.
 
-For Linux servers, Arman VPN has a **web panel** that opens in any browser and has everything the app has: managing accounts and data, choosing a server and testing delay, the connection test, the live log, and every setting.
+The installed files are:
 
-<p align="center"><img src="docs/screenshots/web.webp" width="720" alt="Web panel"></p>
+| Item | Location |
+|---|---|
+| Operator CLI | `/usr/local/bin/tankrelay` |
+| TANK Relay manager | `/usr/local/libexec/tank-relay/tank-relay` |
+| Core executable | `/usr/local/libexec/tank-relay/arman-vpn-core` |
+| systemd unit | `/etc/systemd/system/tank-relay-proxy.service` |
+| Protected config | `/etc/tank-relay/` |
+| Private runtime state and accounts | `/var/lib/tank-relay/` |
+| Service journal | `journalctl -u tank-relay-proxy.service` |
 
-- **Panel address:** `http://SERVER-IP:10820/app/`, with a username and password. The exact address is shown at the end of the install.
-- **Proxy:** SOCKS5 and HTTP on port `10810`, with a username and password of its own.
+See [INSTALLATION.md](INSTALLATION.md) for package installation, source builds,
+migration, upgrade, uninstall, and tested platform limits.
 
-### ⌨️ Managing from the terminal
+## Terminal management
 
-On the server, run `sudo arman-vpn` to open the management menu:
+Typing `tankrelay` opens the numbered, monochrome menu. It covers accounts,
+countries, SOCKS5, systemd, update, repair, and data-preserving uninstall. The
+menu is an ordinary foreground CLI; the independent systemd service continues
+running when the menu or SSH session closes.
 
 ```text
-$ sudo arman-vpn
-
-  Arman VPN
-  ────────────────────────────────────────────────────────────────────────────
-    Service     ● running
-    Autostart   on
-  ────────────────────────────────────────────────────────────────────────────
-   0) Exit
-  ────────────────────────────────────────────────────────────────────────────
-   1) Update                                   arman-vpn update
-   2) Uninstall                                arman-vpn uninstall
-  ────────────────────────────────────────────────────────────────────────────
-   3) Set panel login                          arman-vpn panel
-   4) View panel info                          arman-vpn panel-info
-  ────────────────────────────────────────────────────────────────────────────
-   5) Status                                   arman-vpn status
-   6) Start                                    arman-vpn start
-   7) Stop                                     arman-vpn stop
-   8) Restart                                  arman-vpn restart
-   9) Show the log                             arman-vpn logs
-  ────────────────────────────────────────────────────────────────────────────
-  10) Enable autostart                         arman-vpn enable
-  11) Disable autostart                        arman-vpn disable
-  ────────────────────────────────────────────────────────────────────────────
-  12) Add a Firefox Account                    arman-vpn add-account
-  13) List the accounts                        arman-vpn list-accounts
-  ────────────────────────────────────────────────────────────────────────────
-  Enter a number [0-13]:
+1-4.  Account add/list/remove/status
+5-8.  Country list/enable/disable/disable all
+9-11. Active proxies, real SOCKS5 egress test, proxy details
+12-16. Service status/start/stop/restart/logs
+17-20. Check updates/update/repair/uninstall
+0. Exit
 ```
 
-## OpenWrt routers
+An empty or invalid selection is reported and the menu stays open. Each
+operation returns to the menu. Closing the CLI leaves the service and active
+proxies running.
 
-To install on an OpenWrt router, see the [OpenWrt guide](docs/OPENWRT.md).
+## Account sign-in
 
-## Docker
+Choose **Add Firefox Account** or run `sudo tankrelay accounts add` to start a
+single-use TCP/8080 upload portal for
+up to 15 minutes. The Windows client signs in through Mozilla's WebChannel
+browser flow and sends one application-encrypted native account backup. Linux
+verifies and imports the account with its own storage key, then reloads the
+live manager pool without restarting country proxies.
 
-The Linux core (the proxy and the web panel) is also a container image. A release tag `vX.Y.Z`, the same tag as the downloads above, publishes `ghcr.io/<owner>/<repository>:<version>`, plus the `v` form, the major and minor, and `latest`. The owner and repository are the GitHub repository that runs the workflow. The example uses the upstream name.
+The portable **TANK Relay Login** for Windows 10/11 AMD64 and the full Windows
+app's Accounts flow are documented in [WINDOWS-LOGIN.md](WINDOWS-LOGIN.md).
+The focused app requires Microsoft Edge WebView2 Runtime. Matching updated
+client/server binaries are required. Real Mozilla/CAPTCHA sign-in and a public
+VPS transfer remain unverified; see the [Phase 5.1 validation](reports/PHASE5.1-REPORT.md).
+Account test/remove still require a manually stopped manager; add does not.
 
-```bash
-docker run -d --name arman-vpn --restart unless-stopped \
-  -p 10820:10820 -p 127.0.0.1:10810:10810 \
-  -v arman-vpn:/var/lib/arman-vpn \
-  ghcr.io/armanlife/arman-vpn-client:latest
-```
+## Country ports
 
-The first start prints a panel login and a proxy login. Accounts and settings stay in the `arman-vpn` volume. See the [Docker guide](docs/DOCKER.md).
+The complete mapping is in [COUNTRIES-AND-PORTS.md](COUNTRIES-AND-PORTS.md).
+Inactive countries do not open listeners. An enabled country requires a valid
+account and a usable upstream server before its SOCKS5 listener can carry
+traffic. A SOCKS5 test makes an HTTPS request through the selected loopback
+proxy and displays the observed exit IP and country; it can fail if the account,
+upstream, Internet path, or IP information service is unavailable.
 
-## Known limitations
+## Design and security
 
-<details>
-<summary>What Mozilla's servers do not carry</summary>
-
-- **TCP:** ports 80, 443, 8080, and 8443 only. Other ports, such as mail (25, 465, 587, 993) and SSH (22), are refused. Git over SSH to GitHub is the exception: it goes through port 443 by itself.
-- **UDP:** ports 80, 443, 3478, 8080, 8443, and 49152-65534 only. Calls and games on other ports do not go through. Browsers and most apps work normally.
-
-</details>
-
-## Special thanks
-
-Our sincere thanks to **Mozilla** and **Fastly**. Mozilla has always stood for a free, open, and private internet, and Fastly's fast and reliable network reaches people all over the world. This project stands on their work, and we are deeply grateful for it. Neither is involved in this project; see the [disclaimer](#disclaimer).
+- [ARCHITECTURE.md](ARCHITECTURE.md)
+- [SECURITY.md](SECURITY.md)
+- [ACCOUNTS.md](ACCOUNTS.md)
+- [WINDOWS-LOGIN.md](WINDOWS-LOGIN.md)
+- [COUNTRIES-AND-PORTS.md](COUNTRIES-AND-PORTS.md)
+- [CHANGELOG.md](CHANGELOG.md)
+- [PERFORMANCE-REPORT.md](PERFORMANCE-REPORT.md)
+- [ACCEPTANCE.md](ACCEPTANCE.md)
+- [reports/PHASE6-REPORT.md](reports/PHASE6-REPORT.md)
+- [FEASIBILITY.md](FEASIBILITY.md)
+- [reports/WSL-INSTALLATION-REPORT.md](reports/WSL-INSTALLATION-REPORT.md)
+- [reports/PHASE5.1-REPORT.md](reports/PHASE5.1-REPORT.md)
+- [reports/PHASE5.1-E2E.md](reports/PHASE5.1-E2E.md)
+- [MANAGER-README.md](MANAGER-README.md)
 
 ## Acknowledgements
 
-Arman VPN is built on the work of these open-source projects:
+Thanks to the Arman team for creating and maintaining **Arman Core**, the
+networking engine used by TANK Relay.
 
-- [Flutter](https://flutter.dev)
-- [Go](https://go.dev)
-- [quic-go](https://github.com/quic-go/quic-go)
-- [uTLS](https://github.com/refraction-networking/utls)
-- [sing-tun](https://github.com/SagerNet/sing-tun)
-- [gVisor](https://gvisor.dev)
-- [Aether](https://github.com/CluvexStudio/Aether)
-- [hev-socks5-tunnel](https://github.com/heiher/hev-socks5-tunnel)
-- [Iran-v2ray-rules](https://github.com/Chocolate4U/Iran-v2ray-rules)
-- [v2ray-rules-dat](https://github.com/Loyalsoldier/v2ray-rules-dat)
-- [iran-hosted-domains](https://github.com/bootmortis/iran-hosted-domains)
+## License
 
-Thanks also to everyone who has contributed to this project, by reporting a problem, testing a build, sharing an idea, or helping other users.
-
-## Disclaimer
-
-This app is an independent, unofficial client, made and maintained by its own developer. It is not a Mozilla product: Mozilla did not make it, does not own, sponsor, or endorse it, and has no part in its development or support. Questions and problems about the app belong in this repository, not with Mozilla.
-
-You sign in with your own Mozilla account. The account's terms, data limit, and availability are set by Mozilla. Your password and sign-in tokens stay on your device.
+See [LICENSE](LICENSE).

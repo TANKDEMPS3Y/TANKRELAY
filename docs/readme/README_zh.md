@@ -1,3 +1,5 @@
+> 本页保留上游 Arman VPN 的文档。安装和管理 **TANK Relay** 请参阅[产品说明](../../README.md)和[安装指南](../../INSTALLATION.md)。以下旧命令适用于独立的 Core。
+
 <div align="center">
 
 [🇺🇸 English](../../README.md) &nbsp;/&nbsp; [🇮🇷 فارسی](README_fa.md) &nbsp;/&nbsp; **🇨🇳 简体中文** &nbsp;/&nbsp; [🇷🇺 Русский](README_ru.md)

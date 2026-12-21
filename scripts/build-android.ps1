@@ -69,6 +69,8 @@ if (Test-Path "$PSScriptRoot\build-local.ps1") {
 $ldflags += $local.Ldflags
 if ($Diagnostic) { $ldflags += ' -X github.com/armanlife/arman-vpn-client/core/mobile.diagnostic=1' }
 
+New-Item -ItemType Directory -Force "$root\app\android\app\libs" | Out-Null
+
 Push-Location "$root\core"
 # gomobile builds from a temporary module of its own, so a workspace file
 # cannot reach a local module the way a desktop build does: gomobile's

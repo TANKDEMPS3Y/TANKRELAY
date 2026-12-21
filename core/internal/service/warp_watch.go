@@ -77,7 +77,7 @@ func (d *Daemon) blameServer(err error) bool {
 		}
 		if !w.checking && now.Sub(w.changed) >= pathActSpacing {
 			w.checking = true
-			go d.checkWarpWay()
+			d.backgroundTask(d.checkWarpWay)
 		}
 		return false
 	}
@@ -91,7 +91,7 @@ func (d *Daemon) blameServer(err error) bool {
 	if len(w.fails) >= pathStrikes && now.Sub(w.changed) >= pathActSpacing && d.hasController() {
 		w.fails, w.changed = nil, now
 		logx.Warn("Mozilla's servers failed %d times within %s directly; connecting again, through WARP if directly does not work err=%s", pathStrikes, pathWindow, logx.Err(err))
-		go d.changeWay(false)
+		d.backgroundTask(func() { d.changeWay(false) })
 	}
 	return true
 }
@@ -177,7 +177,7 @@ func (d *Daemon) watchDirect(key string) {
 		return
 	}
 	change := d.networkChanges.Load()
-	go func() {
+	d.backgroundTask(func() {
 		defer d.directWatch.Store(false)
 		for {
 			select {
@@ -203,7 +203,7 @@ func (d *Daemon) watchDirect(key string) {
 			d.directAgain.Store(&key)
 			return
 		}
-	}()
+	})
 }
 
 // directReaches reports whether a TLS handshake with the Mozilla server at

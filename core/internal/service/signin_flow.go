@@ -78,6 +78,8 @@ type signInRegistry struct {
 	d        *Daemon
 	mu       sync.Mutex
 	sessions map[string]*signIn
+	closed   bool
+	workers  sync.WaitGroup
 }
 
 func newSignInRegistry(d *Daemon) *signInRegistry {
@@ -97,14 +99,36 @@ func (r *signInRegistry) begin(email string, run func(ctx context.Context, s *si
 		cancel: cancel,
 	}
 	r.mu.Lock()
+	if r.closed {
+		r.mu.Unlock()
+		cancel()
+		return signInView{}, errors.New("sign-in service is shutting down")
+	}
 	r.pruneLocked()
 	r.sessions[s.view.ID] = s
+	r.workers.Add(1)
 	r.mu.Unlock()
 	go func() {
+		defer r.workers.Done()
 		defer cancel()
 		run(ctx, s)
 	}()
 	return s.snapshot(), nil
+}
+
+// close refuses new sign-ins, cancels outstanding requests, and waits until
+// their writers have stopped before the temporary account store is removed.
+func (r *signInRegistry) close() {
+	r.mu.Lock()
+	r.closed = true
+	for _, s := range r.sessions {
+		s.cancel()
+	}
+	r.mu.Unlock()
+	r.workers.Wait()
+	r.mu.Lock()
+	clear(r.sessions)
+	r.mu.Unlock()
 }
 
 // start begins a sign-in for email and password.

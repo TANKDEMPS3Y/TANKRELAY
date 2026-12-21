@@ -324,6 +324,9 @@ class AppSettings extends ChangeNotifier {
     _saveTail = _saveTail.then((_) => _save());
   }
 
+  /// Waits for all settings writes queued by [update] before this call.
+  Future<void> flush() => _saveTail;
+
   Future<void> _save() async {
     final f = file;
     if (f == null) return;

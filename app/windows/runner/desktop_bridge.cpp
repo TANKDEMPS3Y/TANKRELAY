@@ -7,6 +7,11 @@
 #include <cmath>
 #include <cstring>
 #include <cwchar>
+#ifdef TANK_RELAY_LOGIN
+#include <filesystem>
+#include <thread>
+#include <chrono>
+#endif
 
 namespace {
 
@@ -87,6 +92,28 @@ void DesktopBridge::HandleCall(
     const flutter::MethodCall<flutter::EncodableValue>& call,
     std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result) {
   const std::string& name = call.method_name();
+#ifdef TANK_RELAY_LOGIN
+  if (name == "setLoginTempDirectory") {
+    const auto* path = std::get_if<std::string>(call.arguments());
+    if (!path) { result->Error("bad_args", "expected a temporary directory"); return; }
+    wchar_t temp[MAX_PATH + 1];
+    const DWORD length = GetTempPathW(MAX_PATH, temp);
+    std::error_code error;
+    const auto root = std::filesystem::weakly_canonical(Wide(*path), error);
+    if (error || length == 0 || length > MAX_PATH) {
+      result->Error("bad_path", "temporary directory is unavailable"); return;
+    }
+    const auto parent = std::filesystem::weakly_canonical(temp, error);
+    const auto filename = root.filename().wstring();
+    if (error || root.parent_path() != parent || filename.rfind(L"tank-relay-login-", 0) != 0 ||
+        !std::filesystem::is_regular_file(root / L".tank-relay-login", error)) {
+      result->Error("bad_path", "not an owned login temporary directory"); return;
+    }
+    login_temp_directory_ = root.wstring();
+    result->Success();
+    return;
+  }
+#endif
   if (name == "setTray") {
     const auto* args = std::get_if<flutter::EncodableMap>(call.arguments());
     if (!args) {
@@ -154,6 +181,21 @@ void DesktopBridge::HandleCall(
     result->NotImplemented();
   }
 }
+
+#ifdef TANK_RELAY_LOGIN
+void DesktopBridge::CleanupLoginTempDirectory(const std::wstring& directory) {
+  if (directory.empty()) return;
+  // Called only after the Flutter engine and the WebView plugin are gone.
+  // WebView2 processes may take a moment to release their profile handles.
+  for (int attempt = 0; attempt < 100; ++attempt) {
+    std::error_code error;
+    std::filesystem::remove_all(directory, error);
+    if (!error) return;
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  }
+  OutputDebugStringW(L"TANK Relay: temporary profile cleanup failed.\n");
+}
+#endif
 
 // Whether the taskbar uses the dark theme (Settings, Personalization,
 // Colors, "Choose your default Windows mode"); dark when unset, as Windows

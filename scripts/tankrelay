@@ -1,0 +1,766 @@
+#!/usr/bin/env bash
+# Administrative CLI for the installed TANK Relay service.
+set -euo pipefail
+
+SERVICE="tank-relay-proxy.service"
+LEGACY_SERVICE="tank-relay.service"
+LEGACY_UNIT="/etc/systemd/system/$LEGACY_SERVICE"
+CORE="/usr/local/libexec/tank-relay/arman-vpn-core"
+MANAGER="/usr/local/libexec/tank-relay/tank-relay"
+CLI_IMPL="/usr/local/libexec/tank-relay/tankrelay-cli"
+DATA_DIR="/var/lib/tank-relay"
+CONFIG_DIR="/etc/tank-relay"
+INSTALL_DIR="/usr/local/libexec/tank-relay"
+CLI_PATH="/usr/local/bin/tankrelay"
+UNIT_FILE="/etc/systemd/system/$SERVICE"
+LOG_DIR="/var/log/tank-relay"
+BACKUP_DIR="/var/backups/tank-relay"
+SOURCE_MARKER="/usr/local/libexec/tank-relay/source-dir"
+PACKAGE_MARKER="/usr/local/libexec/tank-relay/package-manifest.json"
+COUNTRY_MAP="/usr/local/libexec/tank-relay/countries-and-ports.tsv"
+
+if [ "$(id -u)" -ne 0 ]; then
+  command -v sudo >/dev/null 2>&1 || { echo "TANK Relay: run as root or install sudo" >&2; exit 1; }
+  exec sudo "$0" "$@"
+fi
+
+# Keep all manager output monochrome, including Core and systemd output.
+export NO_COLOR=1
+export SYSTEMD_COLORS=0
+
+die() { echo "TANK Relay: error: $*" >&2; exit 1; }
+
+country_code() {
+  case "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | tr -d ' ')" in
+    de|germany|deutschland) echo DE ;; tr|turkey|türkiye) echo TR ;; us|usa|unitedstates|unitedstatesofamerica) echo US ;;
+    fr|france) echo FR ;; at|austria) echo AT ;; be|belgium) echo BE ;; ro|romania) echo RO ;;
+    ca|canada) echo CA ;; sg|singapore) echo SG ;; jp|japan) echo JP ;; ie|ireland) echo IE ;;
+    fi|finland) echo FI ;; es|spain) echo ES ;; pl|poland) echo PL ;; nl|netherlands) echo NL ;;
+    it|italy) echo IT ;; ch|switzerland) echo CH ;; se|sweden) echo SE ;; no|norway) echo NO ;;
+    dk|denmark) echo DK ;; is|iceland) echo IS ;; au|australia) echo AU ;; in|india) echo IN ;;
+    hk|hongkong) echo HK ;; ua|ukraine) echo UA ;; cz|czechia|czechrepublic) echo CZ ;; kr|southkorea|korea) echo KR ;;
+    za|southafrica) echo ZA ;; mx|mexico) echo MX ;; my|malaysia) echo MY ;; az|azerbaijan) echo AZ ;;
+    cy|cyprus) echo CY ;; gr|greece) echo GR ;; pt|portugal) echo PT ;; hu|hungary) echo HU ;;
+    lu|luxembourg) echo LU ;; gb|uk|unitedkingdom) echo GB ;; ar|argentina) echo AR ;; tw|taiwan) echo TW ;;
+    bg|bulgaria) echo BG ;; il|israel) echo IL ;; md|moldova) echo MD ;; ru|russia) echo RU ;;
+    cl|chile) echo CL ;; cr|costarica) echo CR ;; vn|vietnam) echo VN ;; id|indonesia) echo ID ;;
+    sc|seychelles) echo SC ;; hr|croatia) echo HR ;; tn|tunisia) echo TN ;; *) return 1 ;;
+  esac
+}
+
+country_name() {
+  awk -F '\t' -v wanted="$1" 'NR > 1 && $1 == wanted {print $2; found=1; exit} END {if (!found) exit 1}' "$COUNTRY_MAP"
+}
+
+country_port() {
+  awk -F '\t' -v wanted="$1" 'NR > 1 && $1 == wanted {print $3; found=1; exit} END {if (!found) exit 1}' "$COUNTRY_MAP"
+}
+
+enabled_codes() { tr ',' '\n' <"$DATA_DIR/enabled-countries" 2>/dev/null | sed '/^[[:space:]]*$/d'; }
+is_enabled() { enabled_codes | grep -Fxq "$1"; }
+
+write_enabled() {
+  local value="$1" tmp
+  tmp="$(mktemp "$DATA_DIR/.enabled-countries.XXXXXX")"
+  printf '%s\n' "$value" >"$tmp"
+  chmod 0600 "$tmp"
+  mv -f "$tmp" "$DATA_DIR/enabled-countries"
+}
+
+restart_service() {
+  systemctl restart "$SERVICE"
+  systemctl is-active "$SERVICE" >/dev/null || die "service failed to start; run tankrelay logs"
+}
+
+account_count() {
+  find "$DATA_DIR/accounts" -mindepth 2 -maxdepth 2 -type f -name account.json 2>/dev/null | wc -l | tr -d ' '
+}
+
+cmd_status() {
+  local active configured label code port active_count listeners
+  active="$(systemctl is-active "$SERVICE" 2>/dev/null || true)"
+  configured="$(enabled_codes | wc -l | tr -d ' ')"
+  active_count=0
+  if command -v ss >/dev/null 2>&1; then
+    listeners="$(ss -ltnH 2>/dev/null | awk '{print $4}')"
+    while IFS= read -r code; do
+      [ -n "$code" ] || continue
+      port="$(country_port "$code")"
+      if printf '%s\n' "$listeners" | grep -Fxq "127.0.0.1:$port"; then
+        active_count=$((active_count + 1))
+      fi
+    done < <(enabled_codes)
+  fi
+  case "$active" in
+    active) label=Running ;;
+    inactive|failed|deactivating) label=Stopped ;;
+    *) label="${active:-Unknown}" ;;
+  esac
+  echo "TANK Relay"
+  echo "========================================"
+  echo "Service Status: $label"
+  echo "Active Countries: $active_count"
+  echo "Enabled Countries: $configured"
+  echo "Registered Accounts: $(account_count)"
+  echo "Service User: root (the installer account)"
+  echo "Data Directory: $DATA_DIR"
+  echo "Config Directory: $CONFIG_DIR"
+}
+
+cmd_accounts() {
+  [ -x "$CORE" ] || die "Core binary is not installed at $CORE"
+  local action="${1:-list}" target rc
+  case "$action" in
+    list)
+      [ "$#" -le 1 ] || die "usage: tankrelay accounts list"
+      "$CORE" -list-accounts -data-dir "$DATA_DIR" -config-dir "$CONFIG_DIR"
+      ;;
+    add)
+      [ "$#" -eq 1 ] || die "usage: tankrelay accounts add"
+      cmd_add_account
+      ;;
+    remove)
+      [ "$#" -eq 2 ] || die "usage: tankrelay accounts remove ACCOUNT_ID"
+      target="$2"
+      printf 'Remove account %s? Type the exact account ID to confirm: ' "$target"
+      read -r rc || rc=""
+      [ "$rc" = "$target" ] || { echo "Account removal cancelled"; return 0; }
+      "$CORE" -remove-account "$target" -data-dir "$DATA_DIR" -config-dir "$CONFIG_DIR"
+      ;;
+    test)
+      [ "$#" -eq 2 ] || die "usage: tankrelay accounts test ACCOUNT_ID|EMAIL"
+      target="$2"
+      "$CORE" -test-account "$target" -data-dir "$DATA_DIR" -config-dir "$CONFIG_DIR"
+      ;;
+    *) die "usage: tankrelay accounts [add|list|remove ACCOUNT_ID|test ACCOUNT_ID|EMAIL]" ;;
+  esac
+}
+
+cmd_config() {
+  [ -x "$CORE" ] || die "Core binary is not installed at $CORE"
+  case "${1:-}" in
+    set)
+      [ "$#" -eq 3 ] || die "usage: tankrelay config set public-ip IP"
+      [ "$2" = public-ip ] || die "usage: tankrelay config set public-ip IP"
+      "$CORE" -set-public-ip "$3" -data-dir "$DATA_DIR" -config-dir "$CONFIG_DIR"
+      ;;
+    get)
+      [ "$#" -eq 2 ] || die "usage: tankrelay config get public-ip"
+      [ "$2" = public-ip ] || die "usage: tankrelay config get public-ip"
+      "$CORE" -get-public-ip -data-dir "$DATA_DIR" -config-dir "$CONFIG_DIR"
+      ;;
+    *) die "usage: tankrelay config set public-ip IP | tankrelay config get public-ip" ;;
+  esac
+}
+
+cmd_countries() {
+  local code name port marker
+  [ -r "$COUNTRY_MAP" ] || die "country map is missing at $COUNTRY_MAP"
+  echo "Code  Country                 Port  State"
+  echo "----  ----------------------  ----  --------"
+  while IFS=$'\t' read -r code name port; do
+    [ "$code" != code ] || continue
+    marker=disabled
+    is_enabled "$code" && marker=enabled
+    printf '%-4s  %-22s  %-4s  %s\n' "$code" "$name" "$port" "$marker"
+  done <"$COUNTRY_MAP"
+}
+
+cmd_active() {
+  local code port found listeners
+  command -v ss >/dev/null 2>&1 || die "ss is required to list active listeners"
+  listeners="$(ss -ltnH | awk '{print $4}')"
+  found=0
+  echo "Code  Country                 Port  Listener"
+  echo "----  ----------------------  ----  ----------------"
+  while IFS= read -r code; do
+    [ -n "$code" ] || continue
+    port="$(country_port "$code")"
+    if printf '%s\n' "$listeners" | grep -Fxq "127.0.0.1:$port"; then
+      printf '%-4s  %-22s  %-4s  127.0.0.1:%s\n' "$code" "$(country_name "$code")" "$port" "$port"
+      found=1
+    fi
+  done < <(enabled_codes)
+  [ "$found" -eq 1 ] || echo "No active country listeners"
+}
+
+cmd_proxy_info() {
+  local code name port state listeners
+  command -v ss >/dev/null 2>&1 || die "ss is required to inspect SOCKS5 listeners"
+  listeners="$(ss -ltnH 2>/dev/null | awk '{print $4}')"
+  [ -r "$COUNTRY_MAP" ] || die "country map is missing at $COUNTRY_MAP"
+  echo "SOCKS5 listeners are bound to 127.0.0.1 only."
+  echo "Country              Endpoint          State"
+  echo "--------------------  ----------------  ---------------------"
+  while IFS=$'\t' read -r code name port; do
+    [ "$code" != code ] || continue
+    if is_enabled "$code"; then
+      if printf '%s\n' "$listeners" | grep -Fxq "127.0.0.1:$port"; then
+        state=RUNNING
+      else
+        state=ENABLED-BUT-NOT-LISTENING
+      fi
+    elif printf '%s\n' "$listeners" | grep -Eq "(^|:)${port}$"; then
+      state=UNEXPECTED-LISTENER
+    else
+      state=disabled
+    fi
+    printf '%-20s  127.0.0.1:%-8s  %s\n' "$name" "$port" "$state"
+  done <"$COUNTRY_MAP"
+}
+
+cmd_enable() {
+  local code current
+  code="$(country_code "$1")" || die "unknown country: $1"
+  is_enabled "$code" && { echo "$code is already enabled"; return; }
+  current="$(enabled_codes | paste -sd, -)"
+  [ -z "$current" ] && current="$code" || current="$current,$code"
+  write_enabled "$current"
+  restart_service
+  echo "Enabled $(country_name "$code") on 127.0.0.1:$(country_port "$code")"
+}
+
+cmd_disable() {
+  local code current
+  if [ "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')" = all ]; then
+    write_enabled ""
+    restart_service
+    echo "All country listeners disabled"
+    return
+  fi
+  code="$(country_code "$1")" || die "unknown country: $1"
+  current="$(enabled_codes | grep -Fvx "$code" | paste -sd, - || true)"
+  write_enabled "$current"
+  restart_service
+  echo "Disabled $(country_name "$code")"
+}
+
+cmd_test() {
+  local code port
+  code="$(country_code "$1")" || die "unknown country: $1"
+  port="$(country_port "$code")"
+  is_enabled "$code" || die "$code is not enabled"
+  command -v ss >/dev/null 2>&1 || die "ss is required to test the local listener"
+  ss -ltnH | awk '{print $4}' | grep -Eq "(^|:)127\.0\.0\.1:$port$" ||
+    die "$(country_name "$code") listener is not open on 127.0.0.1:$port"
+  [ -x "$CORE" ] || die "Core binary is not installed at $CORE"
+  [ -r /etc/ssl/certs/ca-certificates.crt ] || die "CA certificates are missing; install Ubuntu package ca-certificates"
+  echo "$(country_name "$code") listener is open on 127.0.0.1:$port. Checking a real HTTPS request and observed exit location..."
+  "$CORE" -check-socks5 "127.0.0.1:$port" -data-dir "$DATA_DIR" -config-dir "$CONFIG_DIR"
+}
+
+cmd_uninstall_direct() {
+  local purge=0
+  [ "${1:-}" = --purge ] && purge=1
+  systemctl disable --now "$SERVICE" >/dev/null 2>&1 || die "could not stop and disable $SERVICE; no files were removed"
+  if legacy_tank_relay_unit; then
+    systemctl disable --now "$LEGACY_SERVICE" >/dev/null 2>&1 ||
+      die "could not stop and disable the legacy $LEGACY_SERVICE; no files were removed"
+  fi
+  rm -f "$UNIT_FILE" "$CLI_PATH" "$CLI_IMPL" "$MANAGER" "$CORE" "$SOURCE_MARKER" "$PACKAGE_MARKER" \
+    /usr/local/libexec/tank-relay/migrate-legacy-manager.sh "$INSTALL_DIR/countries-and-ports.tsv" \
+    "$INSTALL_DIR/installer-install-runtime.sh" "$INSTALL_DIR/config.json.template"
+  if legacy_tank_relay_unit; then rm -f "$LEGACY_UNIT"; fi
+  systemctl daemon-reload
+  if [ "$purge" -eq 1 ]; then
+    rm -rf "$DATA_DIR" "$CONFIG_DIR" "$LOG_DIR" "$BACKUP_DIR" "$INSTALL_DIR"
+    echo "TANK Relay uninstalled and runtime data purged"
+  else
+    echo "TANK Relay uninstalled; runtime data preserved in $DATA_DIR and $CONFIG_DIR"
+  fi
+}
+
+legacy_tank_relay_unit() {
+  [ -f "$LEGACY_UNIT" ] || return 1
+  grep -Eq '^ExecStart=.*(/usr/local/libexec/tank-relay/tank-relay|/usr/local/bin/tank-relay).*-data-dir[[:space:]]+/var/lib/tank-relay.*-config-dir[[:space:]]+/etc/tank-relay([[:space:]]|$)' "$LEGACY_UNIT"
+}
+
+cmd_uninstall() {
+  local source confirmation purge_confirmation purge=0
+  [ "$#" -le 1 ] || die 'usage: tankrelay uninstall [--purge]'
+  if [ -f "$SOURCE_MARKER" ]; then
+    source="$(head -n 1 "$SOURCE_MARKER")"
+    if [ -x "$source/install.sh" ]; then
+      if [ "${1:-}" = --purge ]; then exec "$source/install.sh" uninstall --purge; fi
+      exec "$source/install.sh" uninstall
+    fi
+  fi
+  case "${1:-}" in
+    '')
+      printf 'Uninstall TANK Relay: type UNINSTALL to preserve data, PURGE to erase it, or 0 to cancel: '
+      IFS= read -r confirmation || confirmation=''
+      case "$confirmation" in
+        UNINSTALL) ;;
+        PURGE)
+          purge=1
+          printf 'Permanently erase all account data, encryption keys, config and logs? Type PURGE again: '
+          IFS= read -r purge_confirmation || purge_confirmation=''
+          [ "$purge_confirmation" = PURGE ] || { echo 'Data purge cancelled; uninstall cancelled.'; return 0; }
+          ;;
+        *) echo 'Uninstall cancelled.'; return 0 ;;
+      esac
+      ;;
+    --purge)
+      purge=1
+      printf 'Uninstall TANK Relay? Type UNINSTALL: '
+      IFS= read -r confirmation || confirmation=''
+      [ "$confirmation" = UNINSTALL ] || { echo 'Uninstall cancelled.'; return 0; }
+      ;;
+    *) die 'usage: tankrelay uninstall [--purge]' ;;
+  esac
+  if [ "${1:-}" = --purge ]; then
+    printf 'Permanently erase all account data, encryption keys, config and logs? Type PURGE: '
+    IFS= read -r purge_confirmation || purge_confirmation=''
+    [ "$purge_confirmation" = PURGE ] || { echo 'Data purge cancelled; uninstall also cancelled.'; return 0; }
+  fi
+  if [ "$purge" -eq 1 ]; then cmd_uninstall_direct --purge; else cmd_uninstall_direct; fi
+}
+
+numbered_countries() {
+  local number=0 code name port
+  [ -r "$COUNTRY_MAP" ] || die "country map is missing at $COUNTRY_MAP"
+  while IFS=$'\t' read -r code name port; do
+    [ "$code" != code ] || continue
+    number=$((number + 1))
+    if is_enabled "$code"; then
+      printf '%2d. %-20s [%s] [enabled]\n' "$number" "$name" "$port"
+    else
+      printf '%2d. %-20s [%s]\n' "$number" "$name" "$port"
+    fi
+  done <"$COUNTRY_MAP"
+}
+
+prompt_country() {
+  local action="$1" choice number code
+  while :; do
+    printf '\n%s\n\n' "$action"
+    numbered_countries
+    echo ' 0. Back'
+    printf 'Select a country number: '
+    IFS= read -r choice || { SELECTED_COUNTRY=''; return 0; }
+    if [ "$choice" = 0 ] || [ -z "$choice" ]; then
+      SELECTED_COUNTRY=''
+      return 0
+    fi
+    case "$choice" in *[!0-9]*) echo 'Enter a number from the list.' >&2; continue ;; esac
+    code="$(awk -F '\t' -v wanted="$choice" 'NR > 1 {n++; if (n == wanted) {print $1; exit}}' "$COUNTRY_MAP")"
+    if [ -n "$code" ]; then
+      SELECTED_COUNTRY="$code"
+      return 0
+    fi
+    echo 'That country number is not available.' >&2
+  done
+}
+
+menu_enable_country() {
+  prompt_country 'ENABLE COUNTRY'
+  [ -n "$SELECTED_COUNTRY" ] || { echo 'Cancelled.'; return 0; }
+  cmd_enable "$SELECTED_COUNTRY"
+  printf 'SOCKS5: 127.0.0.1:%s\n' "$(country_port "$SELECTED_COUNTRY")"
+}
+
+menu_disable_country() {
+  prompt_country 'DISABLE COUNTRY'
+  [ -n "$SELECTED_COUNTRY" ] || { echo 'Cancelled.'; return 0; }
+  cmd_disable "$SELECTED_COUNTRY"
+}
+
+menu_disable_all() {
+  local answer
+  printf 'Disable every country listener? Type DISABLE to confirm: '
+  IFS= read -r answer || answer=''
+  [ "$answer" = DISABLE ] || { echo 'Cancelled.'; return 0; }
+  cmd_disable all
+}
+
+menu_remove_account() {
+  local target
+  cmd_accounts list
+  printf 'Account ID to remove (0 to cancel): '
+  IFS= read -r target || target=''
+  [ -n "$target" ] && [ "$target" != 0 ] || { echo 'Cancelled.'; return 0; }
+  cmd_accounts remove "$target"
+}
+
+menu_check_account() {
+  local target
+  cmd_accounts list
+  printf 'Account ID or email to check (0 to cancel): '
+  IFS= read -r target || target=''
+  [ -n "$target" ] && [ "$target" != 0 ] || { echo 'Cancelled.'; return 0; }
+  cmd_accounts test "$target"
+}
+
+http_download() {
+  local url="$1" output="$2"
+  if command -v curl >/dev/null 2>&1; then
+    curl --fail --location --silent --show-error --connect-timeout 15 --max-time 240 --retry 2 --output "$output" "$url"
+  elif command -v wget >/dev/null 2>&1; then
+    wget --quiet --timeout=15 --tries=3 --output-document="$output" "$url"
+  else
+    echo 'Install curl or wget to check for and download release updates.' >&2
+    return 1
+  fi
+}
+
+release_architecture() {
+  case "$(uname -m)" in
+    x86_64|amd64) printf 'amd64\n' ;;
+    aarch64|arm64) printf 'arm64\n' ;;
+    *) echo "Unsupported host architecture: $(uname -m)" >&2; return 1 ;;
+  esac
+}
+
+find_local_package() {
+  local arch candidate
+  arch="$(release_architecture)" || return 1
+  for candidate in "$PWD/tank-relay-linux-$arch.tar.gz" "$PWD/dist/release/tank-relay-linux-$arch.tar.gz"; do
+    [ -f "$candidate" ] && { printf '%s\n' "$candidate"; return 0; }
+  done
+  return 1
+}
+
+download_latest_package() {
+  local directory="$1" arch filename base
+  arch="$(release_architecture)" || return 1
+  filename="tank-relay-linux-$arch.tar.gz"
+  base='https://github.com/TANKDEMPS3Y/TANKRELAY/releases/latest/download'
+  http_download "$base/$filename" "$directory/$filename" || {
+    echo "Could not download $filename from the latest GitHub release." >&2
+    return 1
+  }
+  http_download "$base/SHA256SUMS.txt" "$directory/SHA256SUMS.txt" || {
+    echo 'Could not download the release SHA256SUMS.txt.' >&2
+    return 1
+  }
+  grep -E "^[[:xdigit:]]{64}  ${filename}$" "$directory/SHA256SUMS.txt" >"$directory/checksum.txt" || {
+    echo "The release checksum file does not contain $filename." >&2
+    return 1
+  }
+  (cd "$directory" && sha256sum --check --status checksum.txt) || {
+    echo "The downloaded $filename failed its SHA-256 check." >&2
+    return 1
+  }
+  printf '%s\n' "$directory/$filename"
+}
+
+archive_version() {
+  local archive="$1" root
+  root="$(tar -tzf "$archive" | sed -n '1{s,/.*,,;p;}')"
+  case "$root" in tank-relay-linux-amd64|tank-relay-linux-arm64) ;; *) echo 'Not a TANK Relay Linux release archive.' >&2; return 1 ;; esac
+  tar -xOzf "$archive" "$root/package-manifest.json" 2>/dev/null |
+    sed -n 's/.*"release_version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1
+}
+
+validate_package_archive_paths() {
+  local archive="$1" root entry metadata
+  root="$(tar -tzf "$archive" | sed -n '1{s,/.*,,;p;}')"
+  case "$root" in tank-relay-linux-amd64|tank-relay-linux-arm64) ;; *) return 1 ;; esac
+  while IFS= read -r entry; do
+    case "$entry" in
+      /*|../*|*'/../'*|*/..) return 1 ;;
+      "$root"|"$root/"*) ;;
+      *) return 1 ;;
+    esac
+  done < <(tar -tzf "$archive")
+  while IFS= read -r metadata; do
+    case "${metadata:0:1}" in
+      d|-) ;;
+      *) return 1 ;;
+    esac
+  done < <(tar -tvzf "$archive")
+}
+
+install_package_archive() {
+  local archive="$1" mode="$2" root temp
+  [ -f "$archive" ] || { echo "Package archive not found: $archive" >&2; return 1; }
+  root="$(tar -tzf "$archive" | sed -n '1{s,/.*,,;p;}')"
+  case "$root" in tank-relay-linux-amd64|tank-relay-linux-arm64) ;; *) echo 'Not a TANK Relay Linux package.' >&2; return 1 ;; esac
+  validate_package_archive_paths "$archive" || { echo 'Package archive contains invalid paths or more than one root.' >&2; return 1; }
+  case "$(release_architecture)" in
+    amd64) [ "$root" = tank-relay-linux-amd64 ] || { echo 'Package architecture is not AMD64.' >&2; return 1; } ;;
+    arm64) [ "$root" = tank-relay-linux-arm64 ] || { echo 'Package architecture is not ARM64.' >&2; return 1; } ;;
+  esac
+  temp="$(mktemp -d /tmp/tank-relay-package.XXXXXX)" || return 1
+  if ! tar -xzf "$archive" --no-same-owner --no-same-permissions -C "$temp"; then
+    rm -rf -- "$temp"
+    echo 'Could not safely extract the package.' >&2
+    return 1
+  fi
+  [ -x "$temp/$root/install.sh" ] || { rm -rf -- "$temp"; echo 'Package installer is missing.' >&2; return 1; }
+  echo "Installing package for $mode from $archive"
+  local result=0
+  if "$temp/$root/install.sh"; then result=0; else result=$?; fi
+  rm -rf -- "$temp"
+  return "$result"
+}
+
+version_is_newer() {
+  local current="$1" available="$2" sorted
+  [ -n "$current" ] || return 0
+  [ "$available" != "$current" ] || return 1
+  sorted="$(printf '%s\n%s\n' "$current" "$available" | sort -V | tail -n 1)"
+  [ "$sorted" = "$available" ]
+}
+
+check_updates() {
+  local temp archive installed available result=0
+  installed="$("$CORE" -version 2>/dev/null || true)"
+  temp="$(mktemp -d /tmp/tank-relay-update-check.XXXXXX)" || return 1
+  if ! archive="$(download_latest_package "$temp")"; then
+    rm -rf -- "$temp"
+    return 1
+  fi
+  available="$(archive_version "$archive")" || { rm -rf -- "$temp"; return 1; }
+  printf 'Installed version: %s\nLatest release:    %s\n' "${installed:-unknown}" "$available"
+  if version_is_newer "$installed" "$available"; then
+    echo 'A newer release is available.'
+  else
+    echo 'TANK Relay is up to date.'
+  fi
+  rm -rf -- "$temp"
+  return "$result"
+}
+
+cmd_update() {
+  local source temp archive installed available local_archive
+  if [ -f "$SOURCE_MARKER" ]; then
+    source="$(head -n 1 "$SOURCE_MARKER")"
+    [ -x "$source/install.sh" ] || die "installer source is unavailable at $source/install.sh"
+    SOURCE_DIR="$source" "$source/install.sh" install
+    return
+  fi
+  installed="$("$CORE" -version 2>/dev/null || true)"
+  if local_archive="$(find_local_package)"; then
+    available="$(archive_version "$local_archive")" || return 1
+    if [ "$available" = "$installed" ] || version_is_newer "$installed" "$available"; then
+      echo "Using local package $available."
+      install_package_archive "$local_archive" update
+      return
+    fi
+  fi
+  temp="$(mktemp -d /tmp/tank-relay-update.XXXXXX)" || return 1
+  if ! archive="$(download_latest_package "$temp")"; then
+    rm -rf -- "$temp"
+    return 1
+  fi
+  available="$(archive_version "$archive")" || { rm -rf -- "$temp"; return 1; }
+  if ! version_is_newer "$installed" "$available"; then
+    echo "TANK Relay is already at the latest version ($installed)."
+    rm -rf -- "$temp"
+    return 0
+  fi
+  local result=0
+  if install_package_archive "$archive" update; then result=0; else result=$?; fi
+  rm -rf -- "$temp"
+  return "$result"
+}
+
+cmd_repair() {
+  local local_archive
+  if [ -x "$CORE" ] && [ -x "$MANAGER" ] && [ -f "$UNIT_FILE" ]; then
+    echo 'Reinstalling the current or latest package can repair the program files.'
+  else
+    echo 'The installed program files are incomplete; reinstalling a package can restore them.'
+  fi
+  if local_archive="$(find_local_package)"; then
+    install_package_archive "$local_archive" repair
+  else
+    local temp archive result
+    temp="$(mktemp -d /tmp/tank-relay-repair.XXXXXX)" || return 1
+    if ! archive="$(download_latest_package "$temp")"; then
+      rm -rf -- "$temp"
+      return 1
+    fi
+    if install_package_archive "$archive" repair; then result=0; else result=$?; fi
+    rm -rf -- "$temp"
+    return "$result"
+  fi
+}
+
+menu() {
+  local choice answer rc
+  trap ':' INT
+  while :; do
+    echo
+    echo '================================================'
+    echo '                  TANK RELAY'
+    echo '================================================'
+    cmd_status
+    echo
+    echo '------------------------------------------------'
+    echo ' ACCOUNT MANAGEMENT'
+    echo '------------------------------------------------'
+    echo ' 1. Add Firefox Account'
+    echo ' 2. List Accounts'
+    echo ' 3. Remove Account'
+    echo ' 4. Check Account Status'
+    echo
+    echo '------------------------------------------------'
+    echo ' COUNTRY MANAGEMENT'
+    echo '------------------------------------------------'
+    echo ' 5. List Available Countries'
+    echo ' 6. Enable Country'
+    echo ' 7. Disable Country'
+    echo ' 8. Disable All Countries'
+    echo
+    echo '------------------------------------------------'
+    echo ' SOCKS5 MANAGEMENT'
+    echo '------------------------------------------------'
+    echo ' 9. List Active Proxies'
+    echo '10. Test SOCKS5 / Show Exit IP and Country'
+    echo '11. Show Proxy Information'
+    echo
+    echo '------------------------------------------------'
+    echo ' SERVICE MANAGEMENT'
+    echo '------------------------------------------------'
+    echo '12. Service Status'
+    echo '13. Start Service'
+    echo '14. Stop Service'
+    echo '15. Restart Service'
+    echo '16. View Logs'
+    echo
+    echo '------------------------------------------------'
+    echo ' APPLICATION MANAGEMENT'
+    echo '------------------------------------------------'
+    echo '17. Check for Updates'
+    echo '18. Update TANK Relay'
+    echo '19. Repair / Reinstall'
+    echo '20. Uninstall / Purge Data (confirmation required)'
+    echo '21. Change Account Portal IP'
+    echo
+    echo ' 0. Exit'
+    printf 'Select an option: '
+    IFS= read -r choice || { echo; trap - INT; return 0; }
+    case "$choice" in
+      1) run_menu_action cmd_add_account ;;
+      2) run_menu_action cmd_accounts list ;;
+      3) run_menu_action menu_remove_account ;;
+      4) run_menu_action menu_check_account ;;
+      5) run_menu_action cmd_countries ;;
+      6) run_menu_action menu_enable_country ;;
+      7) run_menu_action menu_disable_country ;;
+      8) run_menu_action menu_disable_all ;;
+      9) run_menu_action cmd_active ;;
+      10) run_menu_action menu_test_proxy ;;
+      11) run_menu_action cmd_proxy_info ;;
+      12) run_menu_action systemctl --no-pager --full status "$SERVICE" ;;
+      13) run_menu_action service_start ;;
+      14) run_menu_action service_stop ;;
+      15) run_menu_action restart_service ;;
+      16) run_menu_action journalctl -u "$SERVICE" -n 100 --no-pager ;;
+      17) run_menu_action check_updates ;;
+      18) run_menu_action cmd_update ;;
+      19) run_menu_action cmd_repair ;;
+      20)
+        run_menu_action cmd_uninstall
+        if [ ! -f "$PACKAGE_MARKER" ] && [ ! -f "$SOURCE_MARKER" ]; then
+          trap - INT
+          return 0
+        fi
+        ;;
+      21) run_menu_action cmd_set_portal_address ;;
+      0) trap - INT; return 0 ;;
+      '') echo 'Empty input is not a selection. Enter a number or 0 to exit.' >&2 ;;
+      *) echo "Invalid menu selection: $choice" >&2 ;;
+    esac
+    printf '\nPress Enter to return to the main menu... '
+    IFS= read -r answer || { echo; trap - INT; return 0; }
+  done
+}
+
+run_menu_action() {
+  local status
+  if ("$@"); then
+    :
+  else
+    status=$?
+    echo "Operation failed (exit status $status). The manager remains open." >&2
+  fi
+}
+
+menu_test_proxy() {
+  prompt_country 'TEST SOCKS5 CONNECTION'
+  [ -n "$SELECTED_COUNTRY" ] || { echo 'Cancelled.'; return 0; }
+  cmd_test "$SELECTED_COUNTRY"
+}
+
+service_start() {
+  systemctl start "$SERVICE" && systemctl is-active "$SERVICE"
+}
+
+service_stop() {
+  systemctl stop "$SERVICE" && echo 'TANK Relay service stopped.'
+}
+
+cmd_add_account() {
+  [ -x "$CORE" ] || die "Core binary is not installed at $CORE"
+  local public_ip
+  public_ip="$("$CORE" -get-public-ip -data-dir "$DATA_DIR" -config-dir "$CONFIG_DIR")" ||
+    die "could not read the configured public IP"
+  public_ip="${public_ip#public_ip=}"
+  if [ -z "$public_ip" ]; then
+    printf 'Public or LAN IPv4/IPv6 address clients can use for the temporary account-transfer portal (0 to cancel): '
+    IFS= read -r public_ip || public_ip=''
+    [ -n "$public_ip" ] && [ "$public_ip" != 0 ] || { echo 'Account transfer cancelled; no portal address was saved.'; return 0; }
+    "$CORE" -set-public-ip "$public_ip" -data-dir "$DATA_DIR" -config-dir "$CONFIG_DIR" ||
+      die "could not save the portal address; use a public or LAN unicast IPv4/IPv6 address"
+  fi
+  echo "Starting the one-time account upload portal on TCP/8080. Keep this command running while the Windows client signs in."
+  "$CORE" -account-portal -data-dir "$DATA_DIR" -config-dir "$CONFIG_DIR"
+}
+
+cmd_set_portal_address() {
+  local current value
+  [ -x "$CORE" ] || die "Core binary is not installed at $CORE"
+  current="$("$CORE" -get-public-ip -data-dir "$DATA_DIR" -config-dir "$CONFIG_DIR")" ||
+    die "could not read the configured portal address"
+  current="${current#public_ip=}"
+  [ -n "$current" ] || current='not set'
+  printf 'Current account portal address: %s\n' "$current"
+  printf 'New public or LAN IPv4/IPv6 address (Enter to cancel, 0 to clear): '
+  IFS= read -r value || value=''
+  [ -n "$value" ] || { echo 'Portal address unchanged.'; return 0; }
+  [ "$value" != 0 ] || value=''
+  "$CORE" -set-public-ip "$value" -data-dir "$DATA_DIR" -config-dir "$CONFIG_DIR"
+}
+
+usage() {
+  cat <<'EOF'
+Usage: tankrelay [command]
+
+Commands:
+  status                    Show service, country, and account counts
+  accounts                 List stored accounts without credentials
+  accounts add             Start a one-time encrypted account upload portal
+  accounts remove ID       Remove one account (service must be stopped)
+  accounts test ID|EMAIL   Refresh and test one account (service must be stopped)
+  config get public-ip     Show the IP intended for the account sign-in portal
+  config set public-ip IP  Set the IP intended for the account sign-in portal
+  countries                List all country codes and ports
+  enable COUNTRY           Enable and restart one country
+  disable COUNTRY|all      Disable and restart one or all countries
+  test COUNTRY             Request HTTPS through SOCKS5 and show exit location
+  logs                     Show recent service journal entries
+  restart                  Restart the service
+  update                   Rebuild from the source recorded at install time
+  uninstall [--purge]      Remove the service; preserve data by default
+EOF
+}
+
+case "${1:-}" in
+  "") menu ;;
+  status) cmd_status ;;
+  accounts) shift; cmd_accounts "$@" ;;
+  config) shift; [ "${1:-}" = set ] || [ "${1:-}" = get ] || die "usage: tankrelay config set public-ip IP | tankrelay config get public-ip"; cmd_config "$@" ;;
+  countries) cmd_countries ;;
+  enable) [ "$#" -eq 2 ] || die "usage: tankrelay enable COUNTRY"; cmd_enable "$2" ;;
+  disable) [ "$#" -eq 2 ] || die "usage: tankrelay disable COUNTRY|all"; cmd_disable "$2" ;;
+  test) [ "$#" -eq 2 ] || die "usage: tankrelay test COUNTRY"; cmd_test "$2" ;;
+  logs) journalctl -u "$SERVICE" -n 100 --no-pager ;;
+  restart) restart_service ;;
+  update) cmd_update ;;
+  uninstall) shift; cmd_uninstall "$@" ;;
+  -h|--help|help) usage ;;
+  *) usage >&2; exit 2 ;;
+esac

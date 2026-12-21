@@ -682,6 +682,43 @@ class CoreApi {
     }
   }
 
+  /// Exports one account in the native Arman ZIP format for a relay transfer.
+  /// The Core omits the Firefox password and the local secret.key.
+  Future<Uint8List> exportAccountBackup(String accountId) async {
+    final uri = endpoint.baseUri.replace(
+      path: '/api/backup/account/${_seg(accountId)}',
+    );
+    try {
+      final req = await _client.getUrl(uri).timeout(_slow);
+      req.headers.set('X-Local-Token', endpoint.token);
+      final res = await req.close().timeout(_slow);
+      final bytes =
+          (await res
+                  .fold<BytesBuilder>(BytesBuilder(), (b, chunk) => b..add(chunk))
+                  .timeout(_slow))
+              .takeBytes();
+      if (res.statusCode != 200) {
+        final message = switch (jsonDecode(utf8.decode(bytes))) {
+          {'error': final String e} => e,
+          _ => 'HTTP ${res.statusCode}',
+        };
+        throw CoreApiException(res.statusCode, message);
+      }
+      return bytes;
+    } on SocketException catch (e) {
+      throw CoreUnavailable(CoreProblem.notAnswering, e.message);
+    } on HttpException catch (e) {
+      throw CoreUnavailable(CoreProblem.notAnswering, e.message);
+    } on TimeoutException {
+      throw CoreUnavailable(CoreProblem.notAnswering, 'account backup timeout');
+    } on FormatException {
+      throw const CoreUnavailable(
+        CoreProblem.notAnswering,
+        'unreadable account backup response',
+      );
+    }
+  }
+
   /// Which accounts a backup file holds; 400 when it is no backup.
   Future<BackupContents> inspectBackup(Uint8List zip) async =>
       BackupContents.fromJson(
@@ -697,6 +734,26 @@ class CoreApi {
           'data': base64Encode(zip),
         }, _slow),
       );
+
+  /// Sends one locally authenticated Firefox account to a temporary TANK
+  /// Relay portal. The Core creates the account-only native ZIP, encrypts it,
+  /// and waits for the remote Core's signed import acknowledgement.
+  Future<({String email, int added, int updated})> transferAccount(
+    String accountId, {
+    required String serverAddress,
+    required String sessionPassword,
+  }) async {
+    final result = await _json('POST', '/api/account-bridge/transfer', {
+      'account_id': accountId,
+      'server_address': serverAddress,
+      'session_password': sessionPassword,
+    }, const Duration(minutes: 4));
+    return (
+      email: result['email'] as String? ?? '',
+      added: result['added'] as int? ?? 0,
+      updated: result['updated'] as int? ?? 0,
+    );
+  }
 
   /// A country's flag (SVG) by its two-letter code, from the core: built
   /// in there, or downloaded once and kept. Null when it has none.

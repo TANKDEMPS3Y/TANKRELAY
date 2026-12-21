@@ -12,7 +12,7 @@ body:
     attributes:
       label: Search first
       options:
-        - label: I searched the [existing issues](https://github.com/armanlife/arman-vpn-client/issues?q=is%3Aissue) and found none like mine
+        - label: I searched the [existing issues](https://github.com/TANKDEMPS3Y/TANKRELAY/issues?q=is%3Aissue) and found none like mine
           required: true
 
   - type: dropdown

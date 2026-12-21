@@ -5,6 +5,10 @@ project(arman_vpn LANGUAGES CXX)
 # The name of the executable created for the application. Change this to change
 # the on-disk name of your application.
 set(BINARY_NAME "arman-vpn")
+if("$ENV{TANK_RELAY_LOGIN}" STREQUAL "1")
+  set(BINARY_NAME "TANK-Relay-Login")
+  add_compile_definitions(TANK_RELAY_LOGIN)
+endif()
 
 # Explicitly opt in to modern CMake behaviors to avoid warnings with recent
 # versions of CMake.
@@ -121,7 +125,7 @@ set(VC_RUNTIME_DLLS "")
 foreach(VC_LIB ${CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS})
   get_filename_component(VC_NAME "${VC_LIB}" NAME)
   string(TOLOWER "${VC_NAME}" VC_NAME)
-  if(VC_NAME MATCHES "^(msvcp140|vcruntime140|vcruntime140_1)\\.dll$")
+  if(VC_NAME MATCHES "^(msvcp140[^/]*|vcruntime140[^/]*)\\.dll$")
     list(APPEND VC_RUNTIME_DLLS "${VC_LIB}")
   endif()
 endforeach()

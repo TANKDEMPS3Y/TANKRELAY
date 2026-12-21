@@ -45,10 +45,16 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+#ifdef TANK_RELAY_LOGIN
+  const std::wstring login_temp = bridge_ ? bridge_->LoginTempDirectory() : L"";
+#endif
   bridge_ = nullptr;
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
   }
+#ifdef TANK_RELAY_LOGIN
+  DesktopBridge::CleanupLoginTempDirectory(login_temp);
+#endif
 
   Win32Window::OnDestroy();
 }

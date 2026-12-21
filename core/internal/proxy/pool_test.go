@@ -81,6 +81,40 @@ func TestProxySessionPoolSkipsAndReplacesDeadSession(t *testing.T) {
 	})
 }
 
+func TestProxySessionPoolReplacesDeadSessionWithoutClientTraffic(t *testing.T) {
+	t.Parallel()
+
+	dead := newMortalProxySession()
+	live := newMortalProxySession()
+	replacement := newMortalProxySession()
+	var created atomic.Int32
+	pool, err := newProxySessionPool(2, func() (proxySession, error) {
+		switch created.Add(1) {
+		case 1:
+			return dead, nil
+		case 2:
+			return live, nil
+		default:
+			return replacement, nil
+		}
+	})
+	if err != nil {
+		t.Fatalf("newProxySessionPool returned error: %v", err)
+	}
+	defer pool.Close()
+
+	dead.alive.Store(false)
+	if !pool.IsAlive() {
+		t.Fatal("the pool should remain usable while one session is alive")
+	}
+	waitForCondition(t, 2*time.Second, func() bool {
+		return created.Load() == 3 && dead.closeCount.Load() == 1
+	})
+	if replacement.openCount.Load() != 0 {
+		t.Fatalf("background replenishment opened client tunnels: %d", replacement.openCount.Load())
+	}
+}
+
 func TestProxySessionPoolPinsClientToOneSession(t *testing.T) {
 	t.Parallel()
 

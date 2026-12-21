@@ -150,6 +150,58 @@ func (d *Daemon) writeBackup(w io.Writer) error {
 	return zw.Close()
 }
 
+// writeAccountBackup writes the native ZIP backup format for one account.
+// The Firefox password and this device's secret.key are deliberately omitted:
+// the bridge needs only the account record and OAuth tokens, and its receiver
+// keeps its own encryption key and all other data.
+func (d *Daemon) writeAccountBackup(w io.Writer, id string) error {
+	acc, err := d.store.Get(id)
+	if err != nil {
+		return err
+	}
+	creds, err := d.store.Credentials(id)
+	if err != nil {
+		return err
+	}
+	info, err := json.MarshalIndent(backupInfo{
+		App:      "Arman VPN",
+		Format:   backupFormat,
+		Version:  version.Current,
+		Created:  time.Now().UTC().Truncate(time.Second),
+		System:   runtime.GOOS,
+		Accounts: 1,
+	}, "", "  ")
+	if err != nil {
+		return err
+	}
+	accountData, err := json.MarshalIndent(acc, "", "  ")
+	if err != nil {
+		return err
+	}
+	credentialsData, err := json.MarshalIndent(creds, "", "  ")
+	if err != nil {
+		return err
+	}
+	defer clear(credentialsData)
+	zw := zip.NewWriter(w)
+	now := time.Now()
+	entries := []struct {
+		name string
+		data []byte
+	}{
+		{backupInfoName, info},
+		{filepath.ToSlash(filepath.Join("accounts", id, "account.json")), accountData},
+		{filepath.ToSlash(filepath.Join("accounts", id, "credentials.json")), credentialsData},
+	}
+	for _, entry := range entries {
+		if err := writeZipEntry(zw, entry.name, now, bytes.NewReader(entry.data)); err != nil {
+			_ = zw.Close()
+			return err
+		}
+	}
+	return zw.Close()
+}
+
 func writeZipEntry(zw *zip.Writer, name string, modified time.Time, r io.Reader) error {
 	w, err := zw.CreateHeader(&zip.FileHeader{Name: name, Method: zip.Deflate, Modified: modified})
 	if err != nil {
@@ -332,6 +384,19 @@ func (s *dashboardServer) handleBackupExport(w http.ResponseWriter, r *http.Requ
 	w.Header().Set("Content-Disposition", `attachment; filename="`+backupFileName(time.Now())+`"`)
 	w.Header().Set("Cache-Control", "no-store")
 	w.Write(buf.Bytes())
+}
+
+func (s *dashboardServer) handleAccountBackupExport(w http.ResponseWriter, r *http.Request) {
+	var buf bytes.Buffer
+	defer func() { clear(buf.Bytes()) }()
+	if err := s.d.writeAccountBackup(&buf, r.PathValue("id")); err != nil {
+		writeError(w, http.StatusBadRequest, "making the account backup: "+err.Error())
+		return
+	}
+	w.Header().Set("Content-Type", "application/zip")
+	w.Header().Set("Content-Disposition", `attachment; filename="Arman-VPN-account.zip"`)
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = w.Write(buf.Bytes())
 }
 
 // readBackupRequest reads {"data": base64 of a backup's zip file}.

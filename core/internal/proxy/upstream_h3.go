@@ -218,6 +218,16 @@ func (s *h3ProxySession) bearerToken() string {
 	return s.token
 }
 
+// IsAlive reports whether QUIC has closed the upstream connection. quic-go's
+// keepalive probes an idle connection and cancels this context when the path
+// stays unreachable, letting the controller redial without client traffic.
+func (s *h3ProxySession) IsAlive() bool {
+	if s == nil || s.conn == nil {
+		return false
+	}
+	return s.conn.Context().Err() == nil
+}
+
 func (s *h3ProxySession) UpdateToken(token string) error {
 	if strings.TrimSpace(token) == "" {
 		return fmt.Errorf("empty proxy session token")

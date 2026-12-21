@@ -1,3 +1,5 @@
+> این صفحه، مستندات upstream برنامه Arman VPN است. برای نصب و مدیریت **TANK Relay** از [راهنمای محصول](../../README.md) و [راهنمای نصب](../../INSTALLATION.md) استفاده کنید؛ فرمان‌های قدیمی زیر مربوط به Core مستقل هستند.
+
 <div align="center" dir="ltr">
 
 [🇺🇸 English](../../README.md) &nbsp;/&nbsp; **🇮🇷 فارسی** &nbsp;/&nbsp; [🇨🇳 简体中文](README_zh.md) &nbsp;/&nbsp; [🇷🇺 Русский](README_ru.md)

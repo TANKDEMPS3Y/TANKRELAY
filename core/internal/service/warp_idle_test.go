@@ -43,6 +43,7 @@ func startFakeWarp(t *testing.T, mode string, grace time.Duration) *Daemon {
 	oldGrace, oldCheck := warpIdleGrace, warpIdleCheck
 	warpIdleGrace, warpIdleCheck = grace, 50*time.Millisecond
 	t.Cleanup(func() {
+		d.stopBackground()
 		warp.Default.Stop()
 		warp.SetBinary("")
 		warpActive.Store(false)

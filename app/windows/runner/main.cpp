@@ -17,7 +17,11 @@ namespace {
 // The copy of the app this process is: one per data folder, so a second
 // launch shows the running window instead of opening another.
 std::wstring InstanceKey(const std::vector<std::string>& args) {
+#ifdef TANK_RELAY_LOGIN
+  std::string data_dir = "TANK-Relay-Login";
+#else
   std::string data_dir;
+#endif
   for (const auto& arg : args) {
     if (arg.rfind("--data-dir=", 0) == 0) {
       data_dir = arg.substr(11);
@@ -66,10 +70,12 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
 
   // The copy under the old name, which an update of a version before 1.0.9
   // started: the app under the new name takes over.
+#ifndef TANK_RELAY_LOGIN
   if (legacy::HandOff(command_line ? command_line : L"")) {
     ::CoUninitialize();
     return EXIT_SUCCESS;
   }
+#endif
 
   std::vector<std::string> command_line_arguments =
       GetCommandLineArguments();
@@ -97,18 +103,27 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
     ::CoUninitialize();
     return EXIT_SUCCESS;
   }
+#ifndef TANK_RELAY_LOGIN
   legacy::Migrate();
   // Started by Windows at sign-in, or by an update of a copy that was in
   // the tray: stay in the tray.
   const bool start_hidden = HasArgument(command_line_arguments, "--autostart") ||
                             HasArgument(command_line_arguments, "--hidden");
+#else
+  const bool start_hidden = false;
+#endif
 
   project.set_dart_entrypoint_arguments(std::move(command_line_arguments));
 
   FlutterWindow window(project, static_cast<WPARAM>(std::stoul(key)), start_hidden);
   Win32Window::Size size(820, 680);
   Win32Window::Point origin = CenteredOrigin(size);
-  if (!window.Create(L"Arman VPN", origin, size)) {
+#ifdef TANK_RELAY_LOGIN
+  const wchar_t* title = L"TANK Relay Login";
+#else
+  const wchar_t* title = L"Arman VPN";
+#endif
+  if (!window.Create(title, origin, size)) {
     return EXIT_FAILURE;
   }
   window.SetQuitOnClose(true);

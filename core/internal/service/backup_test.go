@@ -3,7 +3,9 @@ package service
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -177,6 +179,67 @@ func TestBackupImportAddsAndUpdates(t *testing.T) {
 		if strings.HasPrefix(e.Name(), ".backup-import-") {
 			t.Fatalf("left behind %s", e.Name())
 		}
+	}
+}
+
+func TestAccountBackupContainsOnlyOneAccountAndNoLocalPasswordKey(t *testing.T) {
+	d := newTestDaemon(t)
+	id := addTestAccount(t, d, "bridge")
+	if err := d.store.SetPassword(id, "local-firefox-password"); err != nil {
+		t.Fatal(err)
+	}
+	var archive bytes.Buffer
+	if err := d.writeAccountBackup(&archive, id); err != nil {
+		t.Fatal(err)
+	}
+	names := zipNames(t, archive.Bytes())
+	want := []string{
+		"accounts/" + id + "/account.json",
+		"accounts/" + id + "/credentials.json",
+		backupInfoName,
+	}
+	if len(names) != len(want) {
+		t.Fatalf("account backup entries = %v, want %v", names, want)
+	}
+	for i := range want {
+		if names[i] != want[i] {
+			t.Fatalf("account backup entries = %v, want %v", names, want)
+		}
+	}
+	if strings.Contains(string(archive.Bytes()), "local-firefox-password") {
+		t.Fatal("account-only backup contains the local Firefox password")
+	}
+	src, _, closeBackup, err := openBackup(d.paths.Dir, archive.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeBackup()
+	accountsInBackup, err := src.List()
+	if err != nil || len(accountsInBackup) != 1 || accountsInBackup[0].ID != id {
+		t.Fatalf("accounts in bridge backup = %+v, %v", accountsInBackup, err)
+	}
+	if src.HasPassword(id) {
+		t.Fatal("account-only backup retained a local password")
+	}
+}
+
+func TestBridgeImportRejectsMultipleAccountsBeforeAuthentication(t *testing.T) {
+	source := newTestDaemon(t)
+	addTestAccount(t, source, "bridge-one")
+	addTestAccount(t, source, "bridge-two")
+	var archive bytes.Buffer
+	if err := source.writeBackup(&archive); err != nil {
+		t.Fatal(err)
+	}
+	target := newTestDaemon(t)
+	_, err := ImportBridgeAccount(context.Background(), target.paths, archive.Bytes())
+	var typed *BridgeImportError
+	if !errors.As(err, &typed) || typed.Code != "invalid_backup" {
+		t.Fatalf("multi-account bridge import error = %v", err)
+	}
+	list, err := target.store.List()
+	if err != nil || len(list) != 0 {
+		t.Fatalf("target accounts after rejected bridge archive = %+v, %v", list, err)
 	}
 }
 

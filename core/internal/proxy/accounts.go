@@ -28,12 +28,28 @@ type AccountPool struct {
 	store *accounts.Store
 	mgr   *accounts.Manager
 
-	mu    sync.Mutex
-	auths map[string]*runtimeAuth
+	mu        sync.Mutex
+	acquireMu sync.Mutex
+	auths     map[string]*runtimeAuth
 }
 
 func NewAccountPool(store *accounts.Store, mgr *accounts.Manager) *AccountPool {
 	return &AccountPool{store: store, mgr: mgr, auths: make(map[string]*runtimeAuth)}
+}
+
+// ReloadAccounts replaces the live account order after an external native
+// account import. Pass acquisition is serialized while the manager reloads,
+// and cached credentials are discarded so updated tokens are read next time.
+func (p *AccountPool) ReloadAccounts(order []string) error {
+	p.acquireMu.Lock()
+	defer p.acquireMu.Unlock()
+	if err := p.mgr.Reload(order); err != nil {
+		return err
+	}
+	p.mu.Lock()
+	p.auths = make(map[string]*runtimeAuth)
+	p.mu.Unlock()
+	return nil
 }
 
 // AuthFor returns the cached or stored credentials of an account.
@@ -93,6 +109,11 @@ func (p *AccountPool) ActiveName() string {
 // account set aside at the switch threshold goes on with the pass it
 // supplied when no other account supplies one after all.
 func (p *AccountPool) AcquirePass(ctx context.Context, endpoint string) (*runtimeAuth, *guardian.ProxyPassInfo, error) {
+	// A shared pool may serve several country controllers. Serialize the
+	// account-selection transaction so concurrent renewals cannot both observe
+	// the same active account, rotate it, or overwrite its persisted state.
+	p.acquireMu.Lock()
+	defer p.acquireMu.Unlock()
 	previous, hadActive := p.mgr.Active()
 	tried := make(map[string]bool)
 	// setAside is the first account this call set aside at the switch

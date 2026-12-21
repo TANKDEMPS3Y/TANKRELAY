@@ -494,6 +494,44 @@ func (c *Controller) RetryNow() {
 	c.mu.Unlock()
 }
 
+// RecoverIfUnhealthy redials a session whose keepalive has found that its
+// connection to Mozilla is gone. It does nothing while the current session is
+// still healthy; the listener can call it without waiting for a client request.
+func (c *Controller) RecoverIfUnhealthy() error {
+	c.mu.Lock()
+	if c.closed || c.current == nil {
+		c.mu.Unlock()
+		return ErrNoUsableSession
+	}
+	current := c.current
+	alive := isSessionAlive(current.session)
+	c.mu.Unlock()
+	if alive {
+		return nil
+	}
+	return c.rebuildSession(current, errProxySessionUnhealthy)
+}
+
+// RunSessionRecoveryLoop makes a country relay redial a dead upstream session
+// in the background. Close ends the loop with the controller.
+func (c *Controller) RunSessionRecoveryLoop() {
+	ticker := time.NewTicker(5 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-c.done:
+			return
+		case <-ticker.C:
+			if err := c.RecoverIfUnhealthy(); err != nil &&
+				!errors.Is(err, ErrNoNetwork) &&
+				!errors.Is(err, ErrNoUsableSession) &&
+				!errors.Is(err, errRebuildCoolingDown) {
+				logx.Warn("background upstream session recovery failed; retrying err=%s", logx.Err(err))
+			}
+		}
+	}
+}
+
 // Reconnect opens a new upstream session with the current pass and makes it
 // current, closing the old one: after a network change the old session's
 // connection belongs to a network that is gone, and finding that out

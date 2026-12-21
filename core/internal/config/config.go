@@ -67,6 +67,7 @@ const (
 // Config is the complete daemon configuration.
 type Config struct {
 	Version   int       `json:"version"`
+	PublicIP  string    `json:"public_ip,omitempty"`
 	Proxy     Proxy     `json:"proxy"`
 	Accounts  Accounts  `json:"accounts"`
 	Dashboard Dashboard `json:"dashboard"`
@@ -844,6 +845,9 @@ func Save(path string, cfg Config) error {
 
 // Validate reports the first invalid setting.
 func (c Config) Validate() error {
+	if err := ValidatePublicIP(c.PublicIP); err != nil {
+		return fmt.Errorf("public_ip: %w", err)
+	}
 	p := c.Proxy
 	if err := validateListen("proxy.listen", p.Listen); err != nil {
 		return err
@@ -973,6 +977,24 @@ func (c Config) Validate() error {
 		if len(p.Path) > 4096 || strings.ContainsRune(p.Path, 0) {
 			return fmt.Errorf("tun.programs: the path of %q is not a path", p.Name)
 		}
+	}
+	return nil
+}
+
+// ValidatePublicIP checks the address advertised by the one-shot account
+// sign-in portal. It may be a public address or a private LAN address. An empty
+// address leaves the portal unavailable until the administrator configures it.
+func ValidatePublicIP(value string) error {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return nil
+	}
+	addr, err := netip.ParseAddr(value)
+	if err != nil {
+		return fmt.Errorf("%q is not an IP address", value)
+	}
+	if addr.Zone() != "" || !addr.IsGlobalUnicast() {
+		return fmt.Errorf("%q is not a usable unicast IP address", value)
 	}
 	return nil
 }

@@ -1,29 +1,30 @@
 package service
 
 import (
-	"strings"
+	"os"
+	"path/filepath"
 	"testing"
-
-	"github.com/armanlife/arman-vpn-client/core/internal/accounts"
-	"github.com/armanlife/arman-vpn-client/core/internal/config"
 )
 
-func TestReconcileAccountOrder(t *testing.T) {
-	t.Parallel()
-
-	cfg := config.Default()
-	cfg.Accounts.Order = []config.AccountRef{{ID: "b", Enabled: true}, {ID: "gone", Enabled: true}, {ID: "a", Enabled: false}}
-	list := []accounts.Account{{ID: "a"}, {ID: "b"}, {ID: "c"}}
-
-	enabled, changed := ReconcileAccountOrder(&cfg, list)
-	if !changed || strings.Join(enabled, ",") != "b,c" {
-		t.Fatalf("expected enabled order b,c with a change, got %v %v", enabled, changed)
+func TestResolveDataPathsWithSeparateConfigDir(t *testing.T) {
+	root := t.TempDir()
+	dataDir := filepath.Join(root, "var", "lib", "tank-relay")
+	configDir := filepath.Join(root, "etc", "tank-relay")
+	if err := os.MkdirAll(configDir, 0o755); err != nil {
+		t.Fatal(err)
 	}
-	var ids []string
-	for _, ref := range cfg.Accounts.Order {
-		ids = append(ids, ref.ID)
+
+	paths, err := ResolveDataPathsWithConfig(dataDir, configDir)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if strings.Join(ids, ",") != "b,a,c" {
-		t.Fatalf("expected order b,a,c, got %v", ids)
+	if paths.Dir != dataDir {
+		t.Fatalf("data dir = %q, want %q", paths.Dir, dataDir)
+	}
+	if paths.Config != filepath.Join(configDir, "config.json") {
+		t.Fatalf("config path = %q, want %q", paths.Config, filepath.Join(configDir, "config.json"))
+	}
+	if paths.State != filepath.Join(dataDir, "state.json") {
+		t.Fatalf("state path = %q, want data directory", paths.State)
 	}
 }

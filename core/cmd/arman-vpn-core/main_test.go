@@ -23,3 +23,27 @@ func TestAppModeIsExclusive(t *testing.T) {
 		t.Errorf("-app -plain: got %v", err)
 	}
 }
+
+func TestSOCKS5CheckIsRestrictedToLoopback(t *testing.T) {
+	for _, test := range []struct {
+		host string
+		want bool
+	}{
+		{host: "127.0.0.1", want: true},
+		{host: "::1", want: true},
+		{host: "localhost", want: true},
+		{host: "192.0.2.1", want: false},
+		{host: "proxy.example", want: false},
+	} {
+		if got := isLoopbackSOCKS5Host(test.host); got != test.want {
+			t.Errorf("isLoopbackSOCKS5Host(%q) = %t, want %t", test.host, got, test.want)
+		}
+	}
+}
+
+func TestCheckSOCKS5RequiresAddress(t *testing.T) {
+	err := runCommand(commandOptions{checkSOCKS5Requested: true})
+	if err == nil || !strings.Contains(err.Error(), "requires a host:port") {
+		t.Fatalf("runCommand with empty SOCKS5 target = %v", err)
+	}
+}
