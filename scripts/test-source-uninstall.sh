@@ -32,7 +32,7 @@ sed \
   -e "s|^DATA_DIR=.*|DATA_DIR=\"$WORK/data\"|" \
   -e "s|^LOG_DIR=.*|LOG_DIR=\"$WORK/log\"|" \
   -e "s|^BACKUP_DIR=.*|BACKUP_DIR=\"$WORK/backups\"|" \
-  "$ROOT/install.sh" >"$WORK/install.sh"
+  "$ROOT/scripts/install-from-source.sh" >"$WORK/install.sh"
 chmod 0700 "$WORK/install.sh"
 touch "$WORK/install/tank-relay" "$WORK/install/arman-vpn-core" "$WORK/tankrelay" "$WORK/tank-relay-proxy.service"
 printf '[Service]\nExecStart=/usr/bin/other-service\n' >"$WORK/tank-relay.service"

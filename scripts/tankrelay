@@ -280,9 +280,9 @@ cmd_uninstall() {
   [ "$#" -le 1 ] || die 'usage: tankrelay uninstall [--purge]'
   if [ -f "$SOURCE_MARKER" ]; then
     source="$(head -n 1 "$SOURCE_MARKER")"
-    if [ -x "$source/install.sh" ]; then
-      if [ "${1:-}" = --purge ]; then exec "$source/install.sh" uninstall --purge; fi
-      exec "$source/install.sh" uninstall
+    if [ -f "$source/scripts/install-from-source.sh" ]; then
+      if [ "${1:-}" = --purge ]; then exec bash "$source/scripts/install-from-source.sh" uninstall --purge; fi
+      exec bash "$source/scripts/install-from-source.sh" uninstall
     fi
   fi
   case "${1:-}" in
@@ -524,12 +524,6 @@ check_updates() {
 
 cmd_update() {
   local source temp archive installed available local_archive
-  if [ -f "$SOURCE_MARKER" ]; then
-    source="$(head -n 1 "$SOURCE_MARKER")"
-    [ -x "$source/install.sh" ] || die "installer source is unavailable at $source/install.sh"
-    SOURCE_DIR="$source" "$source/install.sh" install
-    return
-  fi
   installed="$("$CORE" -version 2>/dev/null || true)"
   if local_archive="$(find_local_package)"; then
     available="$(archive_version "$local_archive")" || return 1
@@ -743,7 +737,7 @@ Commands:
   test COUNTRY             Request HTTPS through SOCKS5 and show exit location
   logs                     Show recent service journal entries
   restart                  Restart the service
-  update                   Rebuild from the source recorded at install time
+  update                   Download and install a prebuilt release (no compilation)
   uninstall [--purge]      Remove the service; preserve data by default
 EOF
 }
