@@ -5,7 +5,7 @@
 # "Run workflow" builds without publishing. The same tag publishes the container image
 # (.github/workflows/docker.yml): the Linux core, not the desktop app.
 #
-# Secrets for the Android release key (required for a tag):
+# Secrets for the Android release key (required for a tag and TANK Relay builds):
 #   ANDROID_KEYSTORE_BASE64    the .jks file, base64-encoded
 #   ANDROID_KEYSTORE_PASSWORD  its password (PKCS12: also the key's)
 #
@@ -202,8 +202,8 @@ jobs:
           PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
         run: |
           if [ -z "$KEYSTORE" ]; then
-            if [[ "$GITHUB_REF" == refs/tags/* ]]; then
-              echo "::error::a release needs the ANDROID_KEYSTORE_BASE64 and ANDROID_KEYSTORE_PASSWORD secrets"
+            if [[ "$GITHUB_REF" == refs/tags/* || "${GITHUB_REPOSITORY,,}" == "tankdemps3y/tankrelay" ]]; then
+              echo "::error::this release needs the ANDROID_KEYSTORE_BASE64 and ANDROID_KEYSTORE_PASSWORD secrets"
               exit 1
             fi
             echo "::warning::no release key: the APKs are signed with a debug key"
