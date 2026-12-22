@@ -138,7 +138,7 @@ manifest = {
     "cgo_enabled": False,
     "service": {
         "unit": "tank-relay-proxy.service",
-        "account": "tankrelay",
+        "account": "root",
         "country_listeners_enabled_by_default": False,
         "temporary_account_portal_enabled_by_default": False,
     },
