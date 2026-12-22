@@ -1,139 +1,141 @@
+<div align="center">
+
+<a href="app/assets/brand/tank-relay-icon.png"><img src="app/assets/brand/tank-relay-icon.png" alt="TANK Relay logo" width="128"></a>
+
 # TANK Relay
 
-TANK Relay is a lightweight multi-country SOCKS5 relay manager. It runs one
-independent controller and one loopback listener for each enabled country,
-using a networking engine for Firefox Account and
-Mozilla proxy integration.
+**Your accounts. Your relay. Your control.**
 
-TANK Relay is an independent project. Mozilla does not make, own, sponsor, or
-endorse TANK Relay.
+[🇮🇷 فارسی](README.fa.md) &nbsp;·&nbsp; **🇬🇧 English**
 
-## Features
+[![Latest release](https://img.shields.io/github/v/release/TANKDEMPS3Y/TANKRELAY?style=for-the-badge&logo=github&label=Latest%20release)](https://github.com/TANKDEMPS3Y/TANKRELAY/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/TANKDEMPS3Y/TANKRELAY/total?style=for-the-badge&logo=github&label=Downloads)](https://github.com/TANKDEMPS3Y/TANKRELAY/releases)
+[![License](https://img.shields.io/github/license/TANKDEMPS3Y/TANKRELAY?style=for-the-badge&label=License)](LICENSE)
 
-- One process with an independent supervisor for every country.
-- Fixed ports `9080` through `9129` for the 50 supported country codes.
-- SOCKS5 listeners bound only to `127.0.0.1`.
-- Independent retry and recovery for country failures.
-- Persistent country selection, including an explicit zero-country state.
-- Shared account pool with serialized account acquisition.
-- AES-256-GCM encryption for passwords and OAuth tokens.
-- Legacy token migration and safe handling of a missing encryption key.
-- Systemd service runs as root and uses private runtime directories; installers
-  do not create a separate Linux service account.
-- Monochrome terminal administration through `tankrelay`.
-- A temporary, encrypted Windows-to-Linux account bridge using the existing
-  Mozilla browser sign-in and native account backup/import format.
-- A focused Windows 10/11 AMD64 portable **TANK Relay Login** for account
-  transfer without starting the VPN client.
+</div>
 
-## Install on Ubuntu Linux
+---
 
-Release packages target AMD64 and ARM64 and are accepted by the installer on
-Ubuntu Server 22.04, 24.04, and 26.04. They include statically linked Linux
-Core and manager binaries, the interactive CLI, systemd unit, configuration,
-country map, migration script, docs, and license notices. Ubuntu `systemd`,
-`ca-certificates`, `passwd`, `util-linux`, `coreutils`, `gawk`, `grep`,
-`iproute2`, and `tar` are required.
+TANK Relay is a self-hosted relay manager for people who want to run and manage country-specific SOCKS5 endpoints on their own Linux server. Add Mozilla accounts through a short-lived encrypted transfer from the Windows or Android sign-in app, choose the countries you need, and manage the service from a straightforward terminal interface.
+
+> **Independent project:** TANK Relay is not made, owned, sponsored, or endorsed by Mozilla. Mozilla account availability, quotas, and access are governed by Mozilla.
+
+## ✨ What you get
+
+- **One relay, many countries:** independently supervised country connections and local SOCKS5 listeners.
+- **A predictable port map:** country endpoints use ports `9080`–`9129`; only enabled countries open listeners.
+- **A server you control:** run the manager as a systemd service on a supported Ubuntu Server host.
+- **Simple operations:** use the `tankrelay` terminal menu to manage accounts, countries, proxies, and the service.
+- **Resilient connections:** independent retry and recovery so an issue with one country does not have to take down the others.
+- **Protected account data:** passwords and OAuth tokens are encrypted at rest with AES-256-GCM; account storage and keys are kept in private server directories.
+- **A focused sign-in flow:** add an account from Windows or Android without turning those sign-in apps into VPN clients.
+- **A temporary transfer portal:** account transfer uses a one-time, password-protected server session that expires after at most 15 minutes.
+
+## 📦 Downloads
+
+Get the current release from **[GitHub Releases](https://github.com/TANKDEMPS3Y/TANKRELAY/releases/latest)**.
+
+| Platform | Download | What it does |
+|---|---|---|
+| Windows 10/11 · x64 | [TANK-Relay-Login-Windows-x64.zip](https://github.com/TANKDEMPS3Y/TANKRELAY/releases/latest/download/TANK-Relay-Login-Windows-x64.zip) | Portable account sign-in and transfer app |
+| Android | [TANK-Relay-Login-Android-1.0.26.apk](https://github.com/TANKDEMPS3Y/TANKRELAY/releases/latest/download/TANK-Relay-Login-Android-1.0.26.apk) | Account sign-in and transfer app; universal APK |
+| Linux server | Install from source using the instructions below | Relay manager and country SOCKS5 endpoints |
+
+The Windows ZIP contains a portable directory. Extract the **whole ZIP** and keep its files together; run `TANK-Relay-Login.exe` from the extracted folder. The Windows app requires Microsoft Edge WebView2 Runtime. The Android app is a sign-in and transfer companion; it does not provide a standalone VPN connection.
+
+## 🚀 Quick start: Linux relay server
+
+### Requirements
+
+- Ubuntu Server `22.04`, `24.04`, or `26.04` on AMD64 or ARM64.
+- `systemd`, trusted CA certificates, and standard Ubuntu utilities.
+- Go installed when building and installing from source.
+
+Clone the release source, install the manager, and open its menu:
 
 ```sh
-tar -xzf tank-relay-linux-amd64.tar.gz
-cd tank-relay-linux-amd64
+git clone --branch v1.0.26 https://github.com/TANKDEMPS3Y/TANKRELAY.git
+cd TANKRELAY
 sudo ./install.sh
 sudo tankrelay
 ```
 
-Use `tank-relay-linux-arm64.tar.gz` on ARM64. The installer checks Ubuntu
-version, host architecture, ELF machine IDs, package checksums, system
-utilities, CA certificates, and the systemd unit. The initial 22.04 failure
-was caused by an installer gate that accepted only Ubuntu 24.04; the gate now
-accepts the three requested LTS releases. The binaries were built with
-`CGO_ENABLED=0`; they have no glibc or OpenSSL shared-library dependency.
-Ubuntu 22.04 ARM64 native installation is still awaiting a safe native test.
-The source installer remains available as `sudo ./install.sh` from a complete
-worktree with Go installed.
+The first run starts with **zero countries enabled**. In the menu, add a Firefox account, then enable the countries you want. The same account action is available from the shell:
 
-The installed files are:
-
-| Item | Location |
-|---|---|
-| Operator CLI | `/usr/local/bin/tankrelay` |
-| TANK Relay manager | `/usr/local/libexec/tank-relay/tank-relay` |
-| Core executable | `/usr/local/libexec/tank-relay/arman-vpn-core` |
-| systemd unit | `/etc/systemd/system/tank-relay-proxy.service` |
-| Protected config | `/etc/tank-relay/` |
-| Private runtime state and accounts | `/var/lib/tank-relay/` |
-| Service journal | `journalctl -u tank-relay-proxy.service` |
-
-See [INSTALLATION.md](INSTALLATION.md) for package installation, source builds,
-migration, upgrade, uninstall, and tested platform limits.
-
-## Terminal management
-
-Typing `tankrelay` opens the numbered, monochrome menu. It covers accounts,
-countries, SOCKS5, systemd, update, repair, and data-preserving uninstall. The
-menu is an ordinary foreground CLI; the independent systemd service continues
-running when the menu or SSH session closes.
-
-```text
-1-4.  Account add/list/remove/status
-5-8.  Country list/enable/disable/disable all
-9-11. Active proxies, real SOCKS5 egress test, proxy details
-12-16. Service status/start/stop/restart/logs
-17-20. Check updates/update/repair/uninstall
-0. Exit
+```sh
+sudo tankrelay accounts add
 ```
 
-An empty or invalid selection is reported and the menu stays open. Each
-operation returns to the menu. Closing the CLI leaves the service and active
-proxies running.
+See the complete [installation guide](INSTALLATION.md) for prerequisites, upgrades, migration, service checks, and uninstall options.
 
-## Account sign-in
+## 🔐 Add an account from Windows or Android
 
-Choose **Add Firefox Account** or run `sudo tankrelay accounts add` to start a
-single-use TCP/8080 upload portal for
-up to 15 minutes. The Windows client signs in through Mozilla's WebChannel
-browser flow and sends one application-encrypted native account backup. Linux
-verifies and imports the account with its own storage key, then reloads the
-live manager pool without restarting country proxies.
+The relay server creates a temporary upload portal; the sign-in app completes Mozilla sign-in and securely transfers the account to the server.
 
-The portable **TANK Relay Login** for Windows 10/11 AMD64 and the full Windows
-app's Accounts flow are documented in [WINDOWS-LOGIN.md](WINDOWS-LOGIN.md).
-The focused app requires Microsoft Edge WebView2 Runtime. Matching updated
-client/server binaries are required. Real Mozilla/CAPTCHA sign-in and a public
-VPS transfer remain unverified; see the [Phase 5.1 validation](reports/PHASE5.1-REPORT.md).
-Account test/remove still require a manually stopped manager; add does not.
+1. On the Linux server, run `sudo tankrelay accounts add` and keep the terminal open. It displays a temporary upload address and session password.
+2. Make TCP port `8080` reachable from the sign-in device for this transfer only. Where possible, restrict the firewall rule to that device's public IP. The portal accepts one authenticated transfer and expires after at most 15 minutes.
+3. Open **TANK Relay Login** on Windows or Android. Enter the exact server address and session password, plus the Mozilla account credentials, then start sign-in and transfer.
+4. Complete any Mozilla verification in the browser window. Wait for confirmation that the server imported the account.
+5. Close the temporary firewall rule after the portal has closed.
 
-## Country ports
+On Windows, Microsoft Edge WebView2 Runtime is required. The sign-in app does not install a system service, change Windows proxy settings, or require administrator rights for ordinary use. See the detailed [Windows transfer guide](WINDOWS-LOGIN.md) and [browser sign-in notes](docs/BROWSER-SIGNIN.md).
 
-The complete mapping is in [COUNTRIES-AND-PORTS.md](COUNTRIES-AND-PORTS.md).
-Inactive countries do not open listeners. An enabled country requires a valid
-account and a usable upstream server before its SOCKS5 listener can carry
-traffic. A SOCKS5 test makes an HTTPS request through the selected loopback
-proxy and displays the observed exit IP and country; it can fail if the account,
-upstream, Internet path, or IP information service is unavailable.
+## 🌍 Country proxies
 
-## Design and security
+Each enabled country has its own SOCKS5 listener on the Linux server, bound to `127.0.0.1` on its assigned port in the `9080`–`9129` range. Inactive countries do not open listeners. A usable account and upstream connection are required for a listener to carry traffic.
 
-- [ARCHITECTURE.md](ARCHITECTURE.md)
-- [SECURITY.md](SECURITY.md)
-- [ACCOUNTS.md](ACCOUNTS.md)
-- [WINDOWS-LOGIN.md](WINDOWS-LOGIN.md)
-- [COUNTRIES-AND-PORTS.md](COUNTRIES-AND-PORTS.md)
-- [CHANGELOG.md](CHANGELOG.md)
-- [PERFORMANCE-REPORT.md](PERFORMANCE-REPORT.md)
-- [ACCEPTANCE.md](ACCEPTANCE.md)
-- [reports/PHASE6-REPORT.md](reports/PHASE6-REPORT.md)
-- [FEASIBILITY.md](FEASIBILITY.md)
-- [reports/WSL-INSTALLATION-REPORT.md](reports/WSL-INSTALLATION-REPORT.md)
-- [reports/PHASE5.1-REPORT.md](reports/PHASE5.1-REPORT.md)
-- [reports/PHASE5.1-E2E.md](reports/PHASE5.1-E2E.md)
-- [MANAGER-README.md](MANAGER-README.md)
+Use the `tankrelay` menu to view enabled countries, active proxies, and connection status. The complete country-to-port map is in [COUNTRIES-AND-PORTS.md](COUNTRIES-AND-PORTS.md). Listeners bind to loopback; do not expose them directly to the public internet. For remote administration, use a protected network path such as an SSH tunnel.
 
-## Acknowledgements
+## 🧭 Manage the service
 
-Thanks to the Arman team for creating and maintaining **Arman Core**, the
-networking engine used by TANK Relay.
+```sh
+sudo tankrelay
+```
 
-## License
+The interactive menu covers:
+
+| Menu area | Actions |
+|---|---|
+| Accounts | Add, list, remove, and inspect accounts |
+| Countries | List, enable, disable, or disable all countries |
+| Proxies | View active endpoints, test SOCKS5 egress, and inspect details |
+| Service | Check status, start, stop, restart, and view logs |
+| Maintenance | Check for updates, update, repair, or uninstall |
+
+The service runs independently of the foreground menu. Exiting the menu or closing an SSH session does not stop active proxies.
+
+## 🛡️ Security notes
+
+- Keep the temporary TCP/8080 account portal restricted and short-lived; close any temporary firewall opening when transfer is complete.
+- Keep `/etc/tank-relay/` and `/var/lib/tank-relay/` private. The account encryption key must remain with its encrypted account records.
+- SOCKS5 listeners bind to loopback by default. Do not make them publicly reachable without adding your own secure access controls.
+- The Windows and Android sign-in tools are for transferring accounts to a TANK Relay server; they are not the server and do not replace a VPN client.
+- Review [SECURITY.md](SECURITY.md) for additional details and responsible disclosure guidance.
+
+## 📚 Documentation
+
+- [Installation, upgrades, migration, and uninstall](INSTALLATION.md)
+- [Windows sign-in and account transfer](WINDOWS-LOGIN.md)
+- [Browser sign-in behavior](docs/BROWSER-SIGNIN.md)
+- [Account handling](ACCOUNTS.md)
+- [Country and port map](COUNTRIES-AND-PORTS.md)
+- [Architecture](ARCHITECTURE.md)
+- [Security](SECURITY.md)
+- [Usage](USAGE.md)
+- [Changelog](CHANGELOG.md)
+
+## 🙏 Acknowledgements
+
+TANK Relay uses **Arman Core** (`arman-vpn-core`) as its networking engine. Thank you to the Arman project and its contributors for creating and maintaining the core.
+
+## 📄 License
 
 See [LICENSE](LICENSE).
+
+<div align="center">
+
+**Run your relay. Keep control in your hands.**
+
+[⬇️ Get the latest release](https://github.com/TANKDEMPS3Y/TANKRELAY/releases/latest) · [🇮🇷 خواندن راهنمای فارسی](README.fa.md)
+
+</div>
