@@ -2,6 +2,29 @@
 
 ## Release package installation
 
+### Recommended: one command, no server-side build
+
+```sh
+sudo bash -c 'f=$(mktemp) && curl -fsSL https://raw.githubusercontent.com/TANKDEMPS3Y/TANKRELAY/main/install.sh -o "$f" && bash "$f"; rc=$?; rm -f "$f"; exit "$rc"'
+```
+
+Run `sudo tankrelay` afterwards. If curl is absent, first install it with
+`sudo apt-get update && sudo apt-get install -y curl ca-certificates`.
+Review the script before running it as root if desired. The public installer
+detects AMD64/ARM64, resolves a release tag, downloads that tag's ready-built
+archive and SHA256SUMS.txt over HTTPS, checks SHA-256 and archive paths,
+and runs the packaged installer. Missing runtime utilities are installed through
+apt. It never installs Go, clones source, compiles, or falls back to a build.
+SHA-256 checks detect corruption; the release publisher remains trusted.
+
+To select a specific release, download install.sh and run
+`sudo env TANK_RELAY_VERSION=v1.0.26 bash install.sh`.
+`bash install.sh --verify-only` downloads and checks without installing.
+If using a previously cloned worktree, update its install.sh first; old copies
+still contain the former source installer.
+
+### Manual / offline package installation
+
 Use the archive matching the server architecture. The package installer accepts
 Ubuntu Server 22.04, 24.04, and 26.04 when its checked runtime requirements are
 present. It requires systemd and Ubuntu packages `systemd`, `ca-certificates`,
@@ -25,15 +48,20 @@ The former Ubuntu 22.04 failure came from a version gate hard-coded to accept
 only `VERSION_ID=24.04`. That gate now accepts exactly `22.04`, `24.04`, and
 `26.04`; unsupported distributions and Ubuntu versions still fail early.
 
-## Source installer
+## Maintainers only: source builds (not the public install path)
 
-From a complete project worktree, `sudo ./install.sh` builds Core and manager
-for the host architecture with Go. Optional build inputs:
+Build ready-to-upload AMD64 and ARM64 archives on your own build machine:
 
 ```sh
-sudo env GO_BIN=/usr/local/go/bin/go ./install.sh
-sudo env BINARY_CORE=/path/to/arman-vpn-core BINARY_MANAGER=/path/to/tank-relay ./install.sh
+GO_BIN=/path/to/go bash packaging/linux/build-release.sh
 ```
+
+Outputs: `dist/release/tank-relay-linux-amd64.tar.gz`,
+`dist/release/tank-relay-linux-arm64.tar.gz`, and `dist/release/SHA256SUMS.txt`.
+Upload all three to the same GitHub Release. This requires Go and Python only
+on the maintainer's build machine, never on users' servers.
+The old source installer is retained explicitly at
+`scripts/install-from-source.sh` for development only.
 
 ## Installed layout
 
@@ -108,7 +136,7 @@ systemd-analyze verify /etc/systemd/system/tank-relay-proxy.service
 
 ## Repeat installation
 
-Running the installer again rebuilds and replaces binaries, refreshes the unit
+Running the public installer again downloads and replaces prebuilt binaries, refreshes the unit
 and CLI, repairs directory modes, initializes only missing state, and
 restarts the service. It retains account directories, encryption keys,
 configuration, and country selection.
@@ -147,7 +175,7 @@ To also erase TANK Relay state, use the explicit purge command and confirm the
 `PURGE` prompt:
 
 ```sh
-sudo bash ./install.sh uninstall --purge
+sudo tankrelay uninstall --purge
 ```
 
 ## WSL validation boundary

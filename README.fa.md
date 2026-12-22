@@ -39,7 +39,7 @@
 |---|---|---|
 | ویندوز ۱۰/۱۱ · x64 | [TANK-Relay-Login-Windows-x64.zip](https://github.com/TANKDEMPS3Y/TANKRELAY/releases/latest/download/TANK-Relay-Login-Windows-x64.zip) | برنامهٔ قابل‌حمل برای ورود و انتقال حساب |
 | اندروید | [TANK-Relay-Login-Android-1.0.26.apk](https://github.com/TANKDEMPS3Y/TANKRELAY/releases/latest/download/TANK-Relay-Login-Android-1.0.26.apk) | برنامهٔ ورود و انتقال حساب؛ APK یونیورسال |
-| سرور لینوکس | نصب از سورس طبق راهنمای پایین | مدیر رله و پراکسی‌های SOCKS5 کشورها |
+| سرور لینوکس · AMD64 / ARM64 | نصب با یک دستور طبق راهنمای پایین | مدیر رله و پراکسی‌های SOCKS5 از پیش ساخته‌شده |
 
 ZIP ویندوز را **کامل** از حالت فشرده خارج کن و فایل‌های داخل پوشه را از هم جدا نکن؛ سپس `TANK-Relay-Login.exe` را اجرا کن. برنامهٔ ویندوز به Microsoft Edge WebView2 Runtime نیاز دارد. برنامهٔ اندروید هم برای ورود و انتقال حساب است و به‌تنهایی اتصال VPN ایجاد نمی‌کند.
 
@@ -49,14 +49,17 @@ ZIP ویندوز را **کامل** از حالت فشرده خارج کن و ف�
 
 - Ubuntu Server نسخهٔ `22.04`، `24.04` یا `26.04` با معماری AMD64 یا ARM64.
 - `systemd`، گواهی‌های معتبر CA و ابزارهای استاندارد Ubuntu.
-- برای ساخت و نصب از سورس، Go روی سرور نصب باشد.
+- دسترسی root یا sudo و دسترسی اینترنت به GitHub؛ بدون نیاز به Go، Flutter یا کامپایلر.
 
-سورس نسخه را دریافت کن، مدیر را نصب کن و منوی آن را باز کن:
+بستهٔ آماده را با دستور زیر نصب کن؛ معماری سرور خودکار تشخیص داده می‌شود. ابزارهای اجرایی لازم در صورت نبودن با apt نصب می‌شوند، اما هیچ کد برنامه‌ای روی سرور کامپایل نمی‌شود:
 
 ```sh
-git clone --branch v1.0.26 https://github.com/TANKDEMPS3Y/TANKRELAY.git
-cd TANKRELAY
-sudo ./install.sh
+sudo bash -c 'f=$(mktemp) && curl -fsSL https://raw.githubusercontent.com/TANKDEMPS3Y/TANKRELAY/main/install.sh -o "$f" && bash "$f"; rc=$?; rm -f "$f"; exit "$rc"'
+```
+
+سپس منوی مدیریت را باز کن:
+
+```sh
 sudo tankrelay
 ```
 
@@ -67,6 +70,9 @@ sudo tankrelay accounts add
 ```
 
 برای پیش‌نیازها، به‌روزرسانی، مهاجرت، بررسی سرویس و حذف برنامه، [راهنمای کامل نصب](INSTALLATION.md) را ببین.
+
+**آپدیت:** دستور `sudo tankrelay update` بستهٔ آماده را نصب می‌کند و حساب‌ها و تنظیمات حفظ می‌شوند. اگر `curl` نصب نیست، ابتدا `sudo apt-get update && sudo apt-get install -y curl ca-certificates` را اجرا کن.
+
 
 ## 🔐 افزودن حساب از ویندوز یا اندروید
 

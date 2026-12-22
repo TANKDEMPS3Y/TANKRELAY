@@ -39,7 +39,7 @@ Get the current release from **[GitHub Releases](https://github.com/TANKDEMPS3Y/
 |---|---|---|
 | Windows 10/11 · x64 | [TANK-Relay-Login-Windows-x64.zip](https://github.com/TANKDEMPS3Y/TANKRELAY/releases/latest/download/TANK-Relay-Login-Windows-x64.zip) | Portable account sign-in and transfer app |
 | Android | [TANK-Relay-Login-Android-1.0.26.apk](https://github.com/TANKDEMPS3Y/TANKRELAY/releases/latest/download/TANK-Relay-Login-Android-1.0.26.apk) | Account sign-in and transfer app; universal APK |
-| Linux server | Install from source using the instructions below | Relay manager and country SOCKS5 endpoints |
+| Linux server · AMD64 / ARM64 | One-command installation below | Prebuilt relay manager and country SOCKS5 endpoints |
 
 The Windows ZIP contains a portable directory. Extract the **whole ZIP** and keep its files together; run `TANK-Relay-Login.exe` from the extracted folder. The Windows app requires Microsoft Edge WebView2 Runtime. The Android app is a sign-in and transfer companion; it does not provide a standalone VPN connection.
 
@@ -49,14 +49,17 @@ The Windows ZIP contains a portable directory. Extract the **whole ZIP** and kee
 
 - Ubuntu Server `22.04`, `24.04`, or `26.04` on AMD64 or ARM64.
 - `systemd`, trusted CA certificates, and standard Ubuntu utilities.
-- Go installed when building and installing from source.
+- Root/sudo access and Internet access to GitHub. No Go, Flutter or compiler is needed.
 
-Clone the release source, install the manager, and open its menu:
+Install the prebuilt release (architecture is detected automatically). Missing runtime utilities are installed through apt; application code is never compiled on the server:
 
 ```sh
-git clone --branch v1.0.26 https://github.com/TANKDEMPS3Y/TANKRELAY.git
-cd TANKRELAY
-sudo ./install.sh
+sudo bash -c 'f=$(mktemp) && curl -fsSL https://raw.githubusercontent.com/TANKDEMPS3Y/TANKRELAY/main/install.sh -o "$f" && bash "$f"; rc=$?; rm -f "$f"; exit "$rc"'
+```
+
+Then open the management menu:
+
+```sh
 sudo tankrelay
 ```
 
@@ -67,6 +70,9 @@ sudo tankrelay accounts add
 ```
 
 See the complete [installation guide](INSTALLATION.md) for prerequisites, upgrades, migration, service checks, and uninstall options.
+
+**Updates:** run `sudo tankrelay update` to install a prebuilt release. Configuration and accounts are preserved. If `curl` is missing, first run `sudo apt-get update && sudo apt-get install -y curl ca-certificates`.
+
 
 ## 🔐 Add an account from Windows or Android
 
