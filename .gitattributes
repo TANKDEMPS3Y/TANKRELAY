@@ -1,5 +1,9 @@
 # Shell scripts run on Linux and macOS: LF in every checkout.
 *.sh text eol=lf
+scripts/tankrelay text eol=lf
+packaging/linux/*.sha256 text eol=lf
+packaging/linux/share/*.tsv text eol=lf
+packaging/linux/*.service text eol=lf
 
 # Copied as they are: a make file with CRLF breaks on Linux. Another project's
 # code: left out of GitHub's language count.
