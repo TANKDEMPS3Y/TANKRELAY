@@ -18,7 +18,7 @@ apt. It never installs Go, clones source, compiles, or falls back to a build.
 SHA-256 checks detect corruption; the release publisher remains trusted.
 
 To select a specific release, download install.sh and run
-`sudo env TANK_RELAY_VERSION=v1.0.26 bash install.sh`.
+`sudo env TANK_RELAY_VERSION=v1.0.28 bash install.sh` once that tag is published.
 `bash install.sh --verify-only` downloads and checks without installing.
 If using a previously cloned worktree, update its install.sh first; old copies
 still contain the former source installer.
@@ -29,16 +29,20 @@ Use the archive matching the server architecture. The package installer accepts
 Ubuntu Server 22.04, 24.04, and 26.04 when its checked runtime requirements are
 present. It requires systemd and Ubuntu packages `systemd`, `ca-certificates`,
 `passwd`, `util-linux`, `coreutils`, `gawk`, `grep`, `iproute2`, and `tar`.
-`curl` or `wget` is additionally needed for online update checks and downloads.
+`flock` is provided by `util-linux`. `curl` or `wget` is additionally needed
+for online update checks and downloads. Obtain `SHA256SUMS.txt` from the same
+trusted release and keep it beside the archive for local updates and repairs.
 
 ```sh
-tar -xzf tank-relay-linux-amd64.tar.gz
-cd tank-relay-linux-amd64
-sudo ./install.sh
-sudo tankrelay
+grep '  tank-relay-linux-amd64\.tar\.gz$' SHA256SUMS.txt | sha256sum -c - &&
+  tar -xzf tank-relay-linux-amd64.tar.gz &&
+  cd tank-relay-linux-amd64 &&
+  sudo ./install.sh &&
+  sudo tankrelay version &&
+  sudo tankrelay
 ```
 
-On ARM64, extract `tank-relay-linux-arm64.tar.gz`. The installer checks
+On ARM64, replace `amd64` with `arm64` throughout. The installer checks
 `/etc/os-release`, `uname -m`, both ELF machine IDs, package checksums, required
 commands, trusted CA certificates, systemd unit syntax, private file modes,
 and service health. It does not install shared glibc or OpenSSL dependencies:
@@ -47,6 +51,23 @@ the Go executables are built with `CGO_ENABLED=0` and are statically linked.
 The former Ubuntu 22.04 failure came from a version gate hard-coded to accept
 only `VERSION_ID=24.04`. That gate now accepts exactly `22.04`, `24.04`, and
 `26.04`; unsupported distributions and Ubuntu versions still fail early.
+
+### Local upgrade from 1.0.26
+
+Back up `/etc/tank-relay/` and `/var/lib/tank-relay/` together. Close the old
+menu and run these commands in the directory containing the **1.0.28** archive
+and its trusted `SHA256SUMS.txt`. The 1.0.26 CLI needs a separate checksum
+check for local updates. On ARM64, replace `amd64` with `arm64` below.
+
+```sh
+grep '  tank-relay-linux-amd64\.tar\.gz$' SHA256SUMS.txt | sha256sum -c - &&
+  sudo tankrelay update &&
+  sudo tankrelay version &&
+  sudo tankrelay country-accounts list
+```
+
+Check that the version reads `1.0.28` and reopen `sudo tankrelay` for the new
+menu. Review the [migration rules](#migration) before enabling more countries.
 
 ## Maintainers only: source builds (not the public install path)
 
@@ -58,8 +79,28 @@ GO_BIN=/path/to/go bash packaging/linux/build-release.sh
 
 Outputs: `dist/release/tank-relay-linux-amd64.tar.gz`,
 `dist/release/tank-relay-linux-arm64.tar.gz`, and `dist/release/SHA256SUMS.txt`.
-Upload all three to the same GitHub Release. This requires Go and Python only
-on the maintainer's build machine, never on users' servers.
+For the complete 1.0.28 set, put the Windows ZIP and Android APK from
+[v1.0.26](https://github.com/TANKDEMPS3Y/TANKRELAY/releases/tag/v1.0.26)
+in `dist/`. For each file the builder prefers a copy in `dist/release-upload/`
+if present. Both files must match `packaging/linux/login-1.0.26.sha256`.
+Run the following on the maintainer's build machine:
+
+```sh
+export TANK_RELAY_RELEASE_DIR="$PWD/dist/release-1.0.28" TANK_RELAY_INCLUDE_LOGIN=1
+GO_BIN=/path/to/go bash packaging/linux/build-release.sh
+bash scripts/validate-release.sh
+```
+
+To exercise the ARM64 binaries on AMD64, set `TANK_RELAY_QEMU_ARM64` to the
+path to `qemu-aarch64-static` before validation. With the same release
+directory exported, `bash scripts/test-tankrelay-menu.sh` tests the installed
+menu, update and repair in a temporary root. Set `TANK_RELAY_PREVIOUS_RELEASE_DIR`
+to the directory containing the trusted 1.0.26 archives and checksums when
+running `bash scripts/test-tankrelay-package.sh` to include upgrade testing.
+
+The builder checks both client hashes and includes them in the same release
+checksum file as the two Linux packages. All five files belong together.
+Go and Python are required only on the build machine.
 The old source installer is retained explicitly at
 `scripts/install-from-source.sh` for development only.
 
@@ -70,11 +111,12 @@ The old source installer is retained explicitly at
 | Operator CLI | `/usr/local/bin/tankrelay` | `root:root`, `0755` |
 | Manager | `/usr/local/libexec/tank-relay/tank-relay` | `root:root`, `0755` |
 | Core | `/usr/local/libexec/tank-relay/arman-vpn-core` | `root:root`, `0755` |
-| Update source pointer | `/usr/local/libexec/tank-relay/source-dir` | `root:root`, `0644` in a root-owned `0755` directory |
+| Package manifest | `/usr/local/libexec/tank-relay/package-manifest.json` | `root:root`, `0644` |
 | Service unit | `/etc/systemd/system/tank-relay-proxy.service` | `root:root`, `0644` |
 | Config directory | `/etc/tank-relay/` | root:`root`, `0700` |
 | Config file | `/etc/tank-relay/config.json` | root:`root`, `0600` |
 | Runtime data | `/var/lib/tank-relay/` | root:`root`, `0700` |
+| Account assignments | `/var/lib/tank-relay/country-accounts.json` | `root:root`, `0600` once created |
 | Log directory | `/var/log/tank-relay/` | root:`root`, `0700` |
 
 The account store creates `/var/lib/tank-relay/accounts/secret.key` when
@@ -99,8 +141,9 @@ and migration backups while setting the runtime directories to root ownership.
 sudo tankrelay
 ```
 
-Choose **1. Add Firefox Account**. The same operation is available directly as
-`sudo tankrelay accounts add`.
+Choose **6. Enable Country** and select one or more free accounts. **A**
+starts a new transfer, also available from **1. Add Firefox Account** or
+`sudo tankrelay accounts add`. Review assignments in **22. Country Manager**.
 
 نصب تعاملی، اگر IP ذخیره‌شده‌ای موجود نباشد، IP عمومی VPS را می‌پرسد. ورودی
 خالی یا نصب غیرتعاملی اجازه می‌دهد آن را بعداً تنظیم کنید. نصب مجدد مقدار
@@ -126,7 +169,6 @@ command -v tankrelay
 test -x /usr/local/bin/tankrelay
 test -x /usr/local/libexec/tank-relay/tank-relay
 test -x /usr/local/libexec/tank-relay/arman-vpn-core
-getent passwd tankrelay || getent passwd tank-relay
 systemctl is-active tank-relay-proxy.service
 systemctl is-enabled tank-relay-proxy.service
 systemctl status tank-relay-proxy.service
@@ -142,6 +184,15 @@ restarts the service. It retains account directories, encryption keys,
 configuration, and country selection.
 
 ## Migration
+
+Back up `/var/lib/tank-relay/` and `/etc/tank-relay/` before upgrading. On the
+first start with a legacy country list and no `country-accounts.json`, the
+manager assigns enabled accounts in priority order to the previously enabled
+countries in turn. With DE, US and three accounts, DE gets the first and third,
+US the second. Countries without an enabled account are disabled. Check
+`sudo tankrelay country-accounts list` and `sudo tankrelay countries` after
+upgrading. Keep the assignments file with your backups. A damaged file stops
+restoration until repaired; the relay never falls back to sharing accounts.
 
 The installer recognizes a legacy `arman-proxy-manager.service` only if its
 unit refers to `/usr/local/libexec/arman-proxy-manager` or

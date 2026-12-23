@@ -59,25 +59,38 @@ country_port() {
 enabled_codes() { tr ',' '\n' <"$DATA_DIR/enabled-countries" 2>/dev/null | sed '/^[[:space:]]*$/d'; }
 is_enabled() { enabled_codes | grep -Fxq "$1"; }
 
-write_enabled() {
-  local value="$1" tmp
-  tmp="$(mktemp "$DATA_DIR/.enabled-countries.XXXXXX")"
-  printf '%s\n' "$value" >"$tmp"
-  chmod 0600 "$tmp"
-  mv -f "$tmp" "$DATA_DIR/enabled-countries"
-}
-
 restart_service() {
-  systemctl restart "$SERVICE"
+  systemctl restart "$SERVICE" || die "failed to restart $SERVICE; check tankrelay logs"
   systemctl is-active "$SERVICE" >/dev/null || die "service failed to start; run tankrelay logs"
 }
+
+# Country ownership and enabled-country state are one transaction. Stop the
+# relay before changing either so a live controller can never keep using an
+# account after it has been assigned elsewhere. Restore the previous service
+# state when the transaction itself fails.
+run_service_transaction() (
+  local status=0
+  exec 9>"$DATA_DIR/.cli.lock" || return 1
+  flock -n 9 || die 'another management operation is running'
+  case "$(systemctl is-active "$SERVICE" 2>/dev/null || true)" in
+    active|activating|reloading)
+      systemctl stop "$SERVICE" || die "could not stop $SERVICE; no state was changed"
+      # Restore on normal return, manager errors and interrupted operations.
+      trap 'systemctl start "$SERVICE" && systemctl is-active --quiet "$SERVICE" || die "could not restore $SERVICE; check saved settings and tankrelay logs"' EXIT ;;
+    inactive|failed) ;;
+    *) die "could not determine service state; no state was changed" ;;
+  esac
+  "$@" || status=$?
+  return "$status"
+)
 
 account_count() {
   find "$DATA_DIR/accounts" -mindepth 2 -maxdepth 2 -type f -name account.json 2>/dev/null | wc -l | tr -d ' '
 }
 
 cmd_status() {
-  local active configured label code port active_count listeners
+  local active configured label code port active_count listeners version
+  version="$("$CORE" -version 2>/dev/null || true)"
   active="$(systemctl is-active "$SERVICE" 2>/dev/null || true)"
   configured="$(enabled_codes | wc -l | tr -d ' ')"
   active_count=0
@@ -96,7 +109,7 @@ cmd_status() {
     inactive|failed|deactivating) label=Stopped ;;
     *) label="${active:-Unknown}" ;;
   esac
-  echo "TANK Relay"
+  echo "TANK Relay ${version:-version unavailable}"
   echo "========================================"
   echo "Service Status: $label"
   echo "Active Countries: $active_count"
@@ -125,7 +138,7 @@ cmd_accounts() {
       printf 'Remove account %s? Type the exact account ID to confirm: ' "$target"
       read -r rc || rc=""
       [ "$rc" = "$target" ] || { echo "Account removal cancelled"; return 0; }
-      "$CORE" -remove-account "$target" -data-dir "$DATA_DIR" -config-dir "$CONFIG_DIR"
+      run_service_transaction "$CORE" -remove-account "$target" -data-dir "$DATA_DIR" -config-dir "$CONFIG_DIR"
       ;;
     test)
       [ "$#" -eq 2 ] || die "usage: tankrelay accounts test ACCOUNT_ID|EMAIL"
@@ -133,6 +146,37 @@ cmd_accounts() {
       "$CORE" -test-account "$target" -data-dir "$DATA_DIR" -config-dir "$CONFIG_DIR"
       ;;
     *) die "usage: tankrelay accounts [add|list|remove ACCOUNT_ID|test ACCOUNT_ID|EMAIL]" ;;
+  esac
+}
+
+country_accounts_rows() {
+  local action="$1" code="${2:-}" ids="${3:-}"
+  local -a args=(-country-accounts "$action" -data-dir "$DATA_DIR" -config-dir "$CONFIG_DIR")
+  [ -x "$MANAGER" ] || die "Manager binary is not installed at $MANAGER"
+  [ -z "$code" ] || args+=(-country "$code")
+  [ -z "$ids" ] || args+=(-account-ids "$ids")
+  "$MANAGER" "${args[@]}"
+}
+
+cmd_country_accounts() {
+  local action="${1:-list}" code="${2:-}" ids="${3:-}"
+  case "$action" in
+    list|free)
+      [ "$#" -le 1 ] || die "usage: tankrelay country-accounts $action"
+      country_accounts_rows "$action"
+      ;;
+    assigned)
+      [ "$#" -eq 2 ] || die 'usage: tankrelay country-accounts assigned COUNTRY'
+      code="$(country_code "$code")" || die "unknown country: $2"
+      country_accounts_rows assigned "$code"
+      ;;
+    assign|unassign)
+      [ "$#" -eq 3 ] || die "usage: tankrelay country-accounts $action COUNTRY ACCOUNT_ID[,ACCOUNT_ID...]"
+      [ -n "$code" ] && [ -n "$ids" ] || die "country and account IDs are required"
+      code="$(country_code "$code")" || die "unknown country: $2"
+      run_service_transaction country_accounts_rows "$action" "$code" "$ids"
+      ;;
+    *) die "usage: tankrelay country-accounts [list|free|assigned|assign|unassign] ..." ;;
   esac
 }
 
@@ -154,14 +198,15 @@ cmd_config() {
 }
 
 cmd_countries() {
-  local code name port marker
+  local code name port marker enabled
+  enabled=",$(<"$DATA_DIR/enabled-countries"),"
   [ -r "$COUNTRY_MAP" ] || die "country map is missing at $COUNTRY_MAP"
   echo "Code  Country                 Port  State"
   echo "----  ----------------------  ----  --------"
   while IFS=$'\t' read -r code name port; do
     [ "$code" != code ] || continue
     marker=disabled
-    is_enabled "$code" && marker=enabled
+    [[ "$enabled" == *",$code,"* ]] && marker=enabled
     printf '%-4s  %-22s  %-4s  %s\n' "$code" "$name" "$port" "$marker"
   done <"$COUNTRY_MAP"
 }
@@ -185,7 +230,8 @@ cmd_active() {
 }
 
 cmd_proxy_info() {
-  local code name port state listeners
+  local code name port state listeners enabled
+  enabled=",$(<"$DATA_DIR/enabled-countries"),"
   command -v ss >/dev/null 2>&1 || die "ss is required to inspect SOCKS5 listeners"
   listeners="$(ss -ltnH 2>/dev/null | awk '{print $4}')"
   [ -r "$COUNTRY_MAP" ] || die "country map is missing at $COUNTRY_MAP"
@@ -194,7 +240,7 @@ cmd_proxy_info() {
   echo "--------------------  ----------------  ---------------------"
   while IFS=$'\t' read -r code name port; do
     [ "$code" != code ] || continue
-    if is_enabled "$code"; then
+    if [[ "$enabled" == *",$code,"* ]]; then
       if printf '%s\n' "$listeners" | grep -Fxq "127.0.0.1:$port"; then
         state=RUNNING
       else
@@ -210,28 +256,31 @@ cmd_proxy_info() {
 }
 
 cmd_enable() {
-  local code current
+  local code ids="${2:-}"
   code="$(country_code "$1")" || die "unknown country: $1"
-  is_enabled "$code" && { echo "$code is already enabled"; return; }
-  current="$(enabled_codes | paste -sd, -)"
-  [ -z "$current" ] && current="$code" || current="$current,$code"
-  write_enabled "$current"
-  restart_service
+  if [ -z "$ids" ] && is_enabled "$code"; then
+    echo "$code is already enabled. Use Country Manager to change its accounts."
+    return 0
+  fi
+  if [ "$#" -eq 1 ] && [ -t 0 ]; then
+    select_accounts enable "$code" || return $?
+    [ "$ACCOUNT_CHOICE" != cancel ] || return 0
+    ids="$ACCOUNT_CHOICE"
+  fi
+  run_service_transaction country_accounts_rows enable "$code" "$ids" || return $?
   echo "Enabled $(country_name "$code") on 127.0.0.1:$(country_port "$code")"
+  printf 'SOCKS5: 127.0.0.1:%s\n' "$(country_port "$code")"
 }
 
 cmd_disable() {
-  local code current
+  local code
   if [ "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')" = all ]; then
-    write_enabled ""
-    restart_service
+    run_service_transaction country_accounts_rows disable ALL || return $?
     echo "All country listeners disabled"
     return
   fi
   code="$(country_code "$1")" || die "unknown country: $1"
-  current="$(enabled_codes | grep -Fvx "$code" | paste -sd, - || true)"
-  write_enabled "$current"
-  restart_service
+  run_service_transaction country_accounts_rows disable "$code" || return $?
   echo "Disabled $(country_name "$code")"
 }
 
@@ -258,7 +307,7 @@ cmd_uninstall_direct() {
       die "could not stop and disable the legacy $LEGACY_SERVICE; no files were removed"
   fi
   rm -f "$UNIT_FILE" "$CLI_PATH" "$CLI_IMPL" "$MANAGER" "$CORE" "$SOURCE_MARKER" "$PACKAGE_MARKER" \
-    /usr/local/libexec/tank-relay/migrate-legacy-manager.sh "$INSTALL_DIR/countries-and-ports.tsv" \
+    "$INSTALL_DIR/migrate-legacy-manager.sh" "$INSTALL_DIR/countries-and-ports.tsv" \
     "$INSTALL_DIR/installer-install-runtime.sh" "$INSTALL_DIR/config.json.template"
   if legacy_tank_relay_unit; then rm -f "$LEGACY_UNIT"; fi
   systemctl daemon-reload
@@ -317,12 +366,13 @@ cmd_uninstall() {
 }
 
 numbered_countries() {
-  local number=0 code name port
+  local number=0 code name port enabled
+  enabled=",$(<"$DATA_DIR/enabled-countries"),"
   [ -r "$COUNTRY_MAP" ] || die "country map is missing at $COUNTRY_MAP"
   while IFS=$'\t' read -r code name port; do
     [ "$code" != code ] || continue
     number=$((number + 1))
-    if is_enabled "$code"; then
+    if [[ "$enabled" == *",$code,"* ]]; then
       printf '%2d. %-20s [%s] [enabled]\n' "$number" "$name" "$port"
     else
       printf '%2d. %-20s [%s]\n' "$number" "$name" "$port"
@@ -352,11 +402,82 @@ prompt_country() {
   done
 }
 
+# Parse a snapshot once. A concurrent import must never change which IDs a
+# displayed number refers to. Ownership is rechecked under lock by tank-relay.
+show_accounts() {
+  local rows id name _owner status enabled
+  rows="$(country_accounts_rows "$1" "${2:-}")" || return $?
+  ACCOUNT_IDS=()
+  HAS_ENABLED=0
+  while IFS=$'\t' read -r id name _owner status enabled; do
+    [ -n "$id" ] || continue
+    ACCOUNT_IDS+=("$id")
+    if [ "$enabled" = true ]; then HAS_ENABLED=1; else status="$status, disabled"; fi
+    if [ "${3:-}" = summary ]; then
+      printf '  - %s [%s] (%s)\n' "$name" "$status" "$id"
+    else
+      printf ' %2d. %s [%s] (%s)\n' "${#ACCOUNT_IDS[@]}" "$name" "$status" "$id"
+    fi
+  done <<<"$rows"
+  if [ "${#ACCOUNT_IDS[@]}" -eq 0 ]; then echo '  None'; fi
+}
+
+select_accounts() {
+  local mode="$1" code="$2" choice n keep invalid selected
+  local -a numbers
+  ACCOUNT_CHOICE=cancel
+  while :; do
+    keep=0
+    if [ "$mode" = enable ]; then
+      echo "Already dedicated to $code:"
+      show_accounts assigned "$code" summary || return $?
+      keep="$HAS_ENABLED"
+    fi
+    if [ "$mode" = unassign ]; then
+      echo "Accounts to release from $code (sign-ins will be kept):"
+      show_accounts assigned "$code" || return $?
+      [ "${#ACCOUNT_IDS[@]}" -gt 0 ] || return 0
+      echo 'Disable the country before releasing its last enabled account.'
+    else
+      echo 'Free accounts available to assign:'
+      show_accounts free || return $?
+      echo '  A. Add a new Firefox account and refresh this list'
+      if [ "$keep" -eq 1 ]; then echo '  Enter: use the existing assignment'; fi
+    fi
+    printf 'Select account numbers (e.g. 1,3; 0 cancels): '
+    IFS= read -r choice || choice=0
+    case "${choice,,}" in
+      a|add) if [ "$mode" != unassign ]; then cmd_add_account || return $?; continue; fi ;;
+      0) echo 'Cancelled.'; return 0 ;;
+      '') if [ "$keep" -eq 1 ]; then ACCOUNT_CHOICE=''; return 0; fi ;;
+    esac
+    if [[ ! "$choice" =~ ^[[:space:]]*[1-9][0-9]{0,6}([[:space:]]*,[[:space:]]*[1-9][0-9]{0,6})*[[:space:]]*$ ]]; then
+      echo 'Choose one or more numbers from the list.' >&2
+      continue
+    fi
+    IFS=, read -ra numbers <<<"${choice//[[:space:]]/}"
+    selected=''
+    invalid=0
+    for n in "${numbers[@]}"; do
+      if (( n > ${#ACCOUNT_IDS[@]} )) || [[ ",$selected," == *",${ACCOUNT_IDS[n-1]},"* ]]; then
+        invalid=1
+        break
+      fi
+      selected+="${selected:+,}${ACCOUNT_IDS[n-1]}"
+    done
+    if [ "$invalid" -eq 1 ]; then echo 'Unknown or duplicate account number.' >&2; continue; fi
+    ACCOUNT_CHOICE="$selected"
+    return 0
+  done
+}
+
 menu_enable_country() {
   prompt_country 'ENABLE COUNTRY'
   [ -n "$SELECTED_COUNTRY" ] || { echo 'Cancelled.'; return 0; }
-  cmd_enable "$SELECTED_COUNTRY"
-  printf 'SOCKS5: 127.0.0.1:%s\n' "$(country_port "$SELECTED_COUNTRY")"
+  if is_enabled "$SELECTED_COUNTRY"; then echo 'Already enabled. Use Country Manager (22).'; return 0; fi
+  select_accounts enable "$SELECTED_COUNTRY" || return $?
+  [ "$ACCOUNT_CHOICE" != cancel ] || return 0
+  cmd_enable "$SELECTED_COUNTRY" "$ACCOUNT_CHOICE"
 }
 
 menu_disable_country() {
@@ -391,12 +512,57 @@ menu_check_account() {
   cmd_accounts test "$target"
 }
 
+menu_country_manager() {
+  local action mode state
+  prompt_country 'COUNTRY ACCOUNT MANAGER'
+  [ -n "$SELECTED_COUNTRY" ] || { echo 'Cancelled.'; return 0; }
+  while :; do
+    echo
+    state=disabled
+    is_enabled "$SELECTED_COUNTRY" && state=enabled
+    echo "Dedicated accounts for $(country_name "$SELECTED_COUNTRY") ($SELECTED_COUNTRY, $state):"
+    show_accounts assigned "$SELECTED_COUNTRY" summary || return $?
+    echo
+    echo '1. Assign/add account(s) to this country'
+    echo '2. Remove account(s) from this country'
+    echo '3. Add a new Firefox account'
+    if [ "$state" = enabled ]; then echo '4. Disable country (keep assignments)'; else echo '4. Enable country'; fi
+    echo '0. Back'
+    printf 'Select an option: '
+    IFS= read -r action || return 0
+    case "$action" in
+      1|2)
+        if [ "$action" = 1 ]; then mode=assign; else mode=unassign; fi
+        select_accounts "$mode" "$SELECTED_COUNTRY" || return $?
+        [ "$ACCOUNT_CHOICE" != cancel ] || continue
+        if cmd_country_accounts "$mode" "$SELECTED_COUNTRY" "$ACCOUNT_CHOICE"; then
+          echo "Assignments updated for $SELECTED_COUNTRY."
+        else
+          echo 'Could not complete the change. Review assignments and service status.' >&2
+        fi
+        ;;
+      3) cmd_add_account || return $? ;;
+      4)
+        if [ "$state" = enabled ]; then
+          cmd_disable "$SELECTED_COUNTRY" || return $?
+        else
+          select_accounts enable "$SELECTED_COUNTRY" || return $?
+          [ "$ACCOUNT_CHOICE" != cancel ] || continue
+          cmd_enable "$SELECTED_COUNTRY" "$ACCOUNT_CHOICE" || return $?
+        fi
+        ;;
+      0|'') return 0 ;;
+      *) echo 'Invalid selection.' >&2 ;;
+    esac
+  done
+}
+
 http_download() {
   local url="$1" output="$2"
   if command -v curl >/dev/null 2>&1; then
-    curl --fail --location --silent --show-error --connect-timeout 15 --max-time 240 --retry 2 --output "$output" "$url"
+    curl --proto '=https' --proto-redir '=https' --fail --location --silent --show-error --connect-timeout 15 --max-time 240 --retry 2 --output "$output" "$url"
   elif command -v wget >/dev/null 2>&1; then
-    wget --quiet --timeout=15 --tries=3 --output-document="$output" "$url"
+    wget --https-only --quiet --timeout=15 --tries=3 --output-document="$output" "$url"
   else
     echo 'Install curl or wget to check for and download release updates.' >&2
     return 1
@@ -420,6 +586,14 @@ find_local_package() {
   return 1
 }
 
+verify_release_archive() (
+  local filename="${1##*/}"
+  cd -- "$(dirname -- "$1")" || return 1
+  # A release may also list the other architecture and login applications.
+  awk -v file="$filename" 'length($1)==64 && $1 !~ /[^0-9a-fA-F]/ && ($2==file || $2=="*"file) {print $1 "  " file; n++} END {if(n!=1) exit 1}' SHA256SUMS.txt |
+    sha256sum --check --status - || { echo "Missing, duplicate or incorrect SHA-256 for $filename. Check the matching SHA256SUMS.txt." >&2; return 1; }
+)
+
 download_latest_package() {
   local directory="$1" arch filename base
   arch="$(release_architecture)" || return 1
@@ -433,14 +607,7 @@ download_latest_package() {
     echo 'Could not download the release SHA256SUMS.txt.' >&2
     return 1
   }
-  grep -E "^[[:xdigit:]]{64}  ${filename}$" "$directory/SHA256SUMS.txt" >"$directory/checksum.txt" || {
-    echo "The release checksum file does not contain $filename." >&2
-    return 1
-  }
-  (cd "$directory" && sha256sum --check --status checksum.txt) || {
-    echo "The downloaded $filename failed its SHA-256 check." >&2
-    return 1
-  }
+  verify_release_archive "$directory/$filename" || return 1
   printf '%s\n' "$directory/$filename"
 }
 
@@ -488,6 +655,11 @@ install_package_archive() {
     return 1
   fi
   [ -x "$temp/$root/install.sh" ] || { rm -rf -- "$temp"; echo 'Package installer is missing.' >&2; return 1; }
+  if ! (cd "$temp/$root" && sha256sum --check --quiet SHA256SUMS.txt); then
+    rm -rf -- "$temp"
+    echo 'Package file checksum mismatch.' >&2
+    return 1
+  fi
   echo "Installing package for $mode from $archive"
   local result=0
   if "$temp/$root/install.sh"; then result=0; else result=$?; fi
@@ -523,9 +695,10 @@ check_updates() {
 }
 
 cmd_update() {
-  local source temp archive installed available local_archive
+  local temp archive installed available local_archive
   installed="$("$CORE" -version 2>/dev/null || true)"
   if local_archive="$(find_local_package)"; then
+    verify_release_archive "$local_archive" || return 1
     available="$(archive_version "$local_archive")" || return 1
     if [ "$available" = "$installed" ] || version_is_newer "$installed" "$available"; then
       echo "Using local package $available."
@@ -558,6 +731,7 @@ cmd_repair() {
     echo 'The installed program files are incomplete; reinstalling a package can restore them.'
   fi
   if local_archive="$(find_local_package)"; then
+    verify_release_archive "$local_archive" || return 1
     install_package_archive "$local_archive" repair
   else
     local temp archive result
@@ -597,6 +771,7 @@ menu() {
     echo ' 6. Enable Country'
     echo ' 7. Disable Country'
     echo ' 8. Disable All Countries'
+    echo '22. Country Manager (dedicated accounts)'
     echo
     echo '------------------------------------------------'
     echo ' SOCKS5 MANAGEMENT'
@@ -654,6 +829,7 @@ menu() {
         fi
         ;;
       21) run_menu_action cmd_set_portal_address ;;
+      22) run_menu_action menu_country_manager ;;
       0) trap - INT; return 0 ;;
       '') echo 'Empty input is not a selection. Enter a number or 0 to exit.' >&2 ;;
       *) echo "Invalid menu selection: $choice" >&2 ;;
@@ -700,7 +876,7 @@ cmd_add_account() {
     "$CORE" -set-public-ip "$public_ip" -data-dir "$DATA_DIR" -config-dir "$CONFIG_DIR" ||
       die "could not save the portal address; use a public or LAN unicast IPv4/IPv6 address"
   fi
-  echo "Starting the one-time account upload portal on TCP/8080. Keep this command running while the Windows client signs in."
+  echo "Starting the one-time account upload portal on TCP/8080. Keep this command running while the Windows or Android client signs in."
   "$CORE" -account-portal -data-dir "$DATA_DIR" -config-dir "$CONFIG_DIR"
 }
 
@@ -725,19 +901,23 @@ Usage: tankrelay [command]
 
 Commands:
   status                    Show service, country, and account counts
+  version                  Show the installed Core version
   accounts                 List stored accounts without credentials
   accounts add             Start a one-time encrypted account upload portal
-  accounts remove ID       Remove one account (service must be stopped)
+  accounts remove ID       Remove an unassigned account after confirmation
   accounts test ID|EMAIL   Refresh and test one account (service must be stopped)
   config get public-ip     Show the IP intended for the account sign-in portal
   config set public-ip IP  Set the IP intended for the account sign-in portal
   countries                List all country codes and ports
-  enable COUNTRY           Enable and restart one country
-  disable COUNTRY|all      Disable and restart one or all countries
+  enable COUNTRY [ID,...]  Enable with dedicated accounts (or select interactively)
+  disable COUNTRY|all      Disable one or all countries and keep assignments
   test COUNTRY             Request HTTPS through SOCKS5 and show exit location
+  country-accounts ...     List or change dedicated country accounts
+  country-manager          Open the interactive Country Manager
   logs                     Show recent service journal entries
   restart                  Restart the service
   update                   Download and install a prebuilt release (no compilation)
+  repair                   Reinstall a verified prebuilt package, preserving data
   uninstall [--purge]      Remove the service; preserve data by default
 EOF
 }
@@ -745,15 +925,19 @@ EOF
 case "${1:-}" in
   "") menu ;;
   status) cmd_status ;;
+  version|--version) "$CORE" -version ;;
   accounts) shift; cmd_accounts "$@" ;;
   config) shift; [ "${1:-}" = set ] || [ "${1:-}" = get ] || die "usage: tankrelay config set public-ip IP | tankrelay config get public-ip"; cmd_config "$@" ;;
   countries) cmd_countries ;;
-  enable) [ "$#" -eq 2 ] || die "usage: tankrelay enable COUNTRY"; cmd_enable "$2" ;;
+  enable) [ "$#" -eq 2 ] || [ "$#" -eq 3 ] || die "usage: tankrelay enable COUNTRY [ID,...]"; shift; cmd_enable "$@" ;;
   disable) [ "$#" -eq 2 ] || die "usage: tankrelay disable COUNTRY|all"; cmd_disable "$2" ;;
   test) [ "$#" -eq 2 ] || die "usage: tankrelay test COUNTRY"; cmd_test "$2" ;;
+  country-accounts) shift; cmd_country_accounts "$@" ;;
+  country-manager) menu_country_manager ;;
   logs) journalctl -u "$SERVICE" -n 100 --no-pager ;;
   restart) restart_service ;;
-  update) cmd_update ;;
+  update) [ "$#" -eq 1 ] || die 'usage: tankrelay update'; cmd_update ;;
+  repair) [ "$#" -eq 1 ] || die 'usage: tankrelay repair'; cmd_repair ;;
   uninstall) shift; cmd_uninstall "$@" ;;
   -h|--help|help) usage ;;
   *) usage >&2; exit 2 ;;

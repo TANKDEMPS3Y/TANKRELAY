@@ -41,12 +41,13 @@ listener; active handlers are drained before session buffers are cleared.
 Wrong passwords and malformed requests do not consume the waiting session.
 Run the command again for each additional account or after a failed import.
 
-The manager reloads the live pool without restarting country controllers or
+The manager reloads each country's account pool without restarting controllers or
 SOCKS listeners. Existing credentials cached for updated accounts are discarded.
 Importing the same email in a new session updates that account rather than
 creating a second record. Existing account priority/enabled flags remain; a
 new account is appended enabled. The server's `secret.key`, unrelated config,
-other accounts and country state are not replaced.
+other accounts and country state are not replaced. New accounts are free until
+assigned. Review ownership with `sudo tankrelay country-manager`.
 
 The transfer ZIP has `backup.json`, one `account.json`, and its OAuth credentials
 in the existing Arman backup layout. It excludes the Firefox password, the
@@ -76,10 +77,14 @@ sudo tankrelay accounts list
 فهرست شامل ID، نام، وضعیت و سهمیه است؛ credential چاپ نمی‌شود. خواندن فهرست
 فایل تنظیمات یا توکن‌ها را بازنویسی نمی‌کند. `tankrelay accounts` همان فهرست است.
 
-آزمون و حذف در این نسخه **آفلاین از نظر manager** هستند: مدیر باید قبلاً
-سرویس را متوقف کرده باشد. فرمان‌ها خودشان stop/restart انجام نمی‌دهند و هنگام
-فعال‌بودن manager با خطای قفل خاتمه می‌یابند. این محدودیت مربوط به `test/remove`
-است؛ افزودن از طریق bridge، reload زنده دارد.
+برای انتخاب حساب‌های آزاد از گزینهٔ ۶ استفاده کنید. گزینهٔ ۲۲ حساب‌های هر کشور
+را به‌ترتیب اولویت نشان می‌دهد. یک حساب فقط می‌تواند به یک کشور اختصاص داشته
+باشد. قبل از حذف، حساب را از همان کشور آزاد کنید؛ برای آخرین حساب فعال، ابتدا
+یک جایگزین بدهید یا کشور را غیرفعال کنید. غیرفعال‌سازی به‌تنهایی حساب را آزاد نمی‌کند.
+
+آزمون حساب نیاز به توقف دستی سرویس دارد. برای حذف تأییدشده و تغییرات کشور،
+ابزار مدیریت سرویس فعال را موقتاً متوقف می‌کند و دوباره به راه می‌اندازد.
+افزودن حساب از پورتال نیازی به توقف سرویس ندارد.
 
 ```sh
 sudo systemctl stop tank-relay-proxy.service
@@ -109,8 +114,8 @@ sudo tankrelay config get public-ip
 
 جای `YOUR_VPS_PUBLIC_IP` آدرس واقعی VPS را وارد کنید. مقدار در
 `/etc/tank-relay/config.json` ذخیره می‌شود؛ تغییر این فیلد فیلدهای دیگر را حفظ
-می‌کند و سرویس را restart نمی‌کند. آدرس private، loopback، link-local و CGNAT
-رد می‌شود. اعتبارسنجی نحوی تضمین مالکیت یا دسترسی از اینترنت نیست.
+می‌کند و سرویس را restart نمی‌کند. آدرس عمومی یا آدرس شبکهٔ محلیِ قابل‌دسترسی
+از دستگاه ورود را وارد کنید. اعتبارسنجی نشانی تضمین دسترسی از اینترنت نیست.
 
 The main manager can collect and save this address as part of **Add Firefox
 Account** when it is not set. Enter `0` to cancel that operation without

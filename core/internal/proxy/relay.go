@@ -17,15 +17,15 @@ const (
 
 var copyBufferPool = sync.Pool{
 	New: func() any {
-		return make([]byte, copyBufferSize)
+		return new([copyBufferSize]byte)
 	},
 }
 
 func proxyBidirectional(clientConn, upstreamConn net.Conn, idleTimeout time.Duration) {
 	var activity func()
-	done := make(chan struct{})
-
 	if idleTimeout > 0 {
+		done := make(chan struct{})
+		defer close(done)
 		activityCh := make(chan struct{}, 1)
 		activity = func() {
 			select {
@@ -34,8 +34,6 @@ func proxyBidirectional(clientConn, upstreamConn net.Conn, idleTimeout time.Dura
 			}
 		}
 		go closeIdleConns(clientConn, upstreamConn, idleTimeout, activityCh, done)
-	} else {
-		activity = func() {}
 	}
 
 	results := make(chan error, 2)
@@ -81,7 +79,6 @@ func proxyBidirectional(clientConn, upstreamConn net.Conn, idleTimeout time.Dura
 		_ = clientConn.Close()
 		_ = upstreamConn.Close()
 	}
-	close(done)
 }
 
 func closeIdleConns(clientConn, upstreamConn net.Conn, idleTimeout time.Duration, activity <-chan struct{}, done <-chan struct{}) {
@@ -108,15 +105,17 @@ func closeIdleConns(clientConn, upstreamConn net.Conn, idleTimeout time.Duration
 }
 
 func copyConn(dst, src net.Conn, activity func()) error {
-	buf := copyBufferPool.Get().([]byte)
+	buf := copyBufferPool.Get().(*[copyBufferSize]byte)
 	defer copyBufferPool.Put(buf)
 
 	for {
-		nr, readErr := src.Read(buf)
+		nr, readErr := src.Read(buf[:])
 		if nr > 0 {
-			activity()
+			if activity != nil {
+				activity()
+			}
 			nw, writeErr := dst.Write(buf[:nr])
-			if nw > 0 {
+			if nw > 0 && activity != nil {
 				activity()
 			}
 			if writeErr != nil {

@@ -1,5 +1,32 @@
 # Changelog
 
+## TANK Relay 1.0.28 — Dedicated country accounts and Arman Core performance
+
+- Menu **6** shows only free enabled accounts and accepts multiple numbers or
+  **A** to import one. **22. Country Manager** shows assignments in priority
+  order and supports adding, releasing and moving accounts between countries.
+- Isolated pass acquisition, quota failover and active-account state per country.
+  Disabling preserves ownership. Release an account before deleting it. On
+  upgrade, previously shared accounts are distributed in order across enabled
+  countries; countries left without an enabled account are disabled.
+- Added bounded same-country HTTP/2 CONNECT measurements, a 30-minute selection
+  cache and reuse of the winning connection. Overlapping SOCKS5 transfers can
+  use a temporary second session. Upload buffers are allocated on first write.
+- Limited country TCP and UDP to supported upstream ports. A failed request
+  stays closed. Use remote DNS in the client (`socks5h`).
+- Checked local and downloaded update/repair archives and their extracted files
+  before execution. Public server installs use prebuilt AMD64 or ARM64 binaries.
+  The 1.0.26 Windows and Android sign-in apps remain compatible.
+
+## TANK Relay 1.0.27 — Local preview
+
+- Gave each country exclusive ownership of its assigned accounts, with a
+  Country Manager for assigning, removing, and adding accounts.
+- Added a regression check that a country SOCKS5 listener fails closed when
+  its upstream rejects a tunnel instead of opening a direct connection.
+- Kept public VPS installation and updates on verified prebuilt packages; the
+  installer does not compile on the server.
+
 ## TANK Relay Phase 6 — Ubuntu packages and terminal manager
 
 - Added AMD64 and ARM64 Linux release packages for Ubuntu 22.04, 24.04, and

@@ -14,12 +14,15 @@ import (
 
 const upstreamSessionRetryDelay = 10 * time.Second
 
+const burstIdle = 90 * time.Second
+
 type pooledProxySession struct {
 	mu      sync.Mutex
 	session proxySession
 	healthy bool
 	retired bool
 	refs    int
+	lastUse time.Time
 }
 
 type proxySessionPool struct {
@@ -35,6 +38,69 @@ type proxySessionPool struct {
 	closed    bool
 	done      chan struct{}
 	closeOnce sync.Once
+	// With burst enabled, only slot zero is kept warm permanently. The
+	// optional second slot is dialed in the background on overlapping opens.
+	burst      bool
+	growing    bool
+	nextBurst  time.Time
+	burstTimer *time.Timer
+}
+
+// Called once, before publishing a pool created with one working session.
+func (p *proxySessionPool) enableBurst() {
+	p.sessions = append(p.sessions, nil)
+	p.burst = true
+}
+
+func (p *proxySessionPool) considerBurst(primary *pooledProxySession) {
+	primary.mu.Lock()
+	overlap := primary.refs > 1
+	primary.mu.Unlock()
+	if !overlap {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed || p.growing || p.sessions[1] != nil || time.Now().Before(p.nextBurst) {
+		return
+	}
+	p.growing = true
+	go func() {
+		defer func() {
+			p.mu.Lock()
+			p.growing = false
+			p.nextBurst = time.Now().Add(upstreamSessionRetryDelay)
+			p.mu.Unlock()
+		}()
+		p.replenishSlot(1)
+	}()
+}
+
+// A stream already using a retiring slot is always allowed to finish. The
+// timer is stopped on shutdown and never starts for idle countries.
+func (p *proxySessionPool) trimBurst() {
+	p.mu.Lock()
+	if p.closed || p.sessions[1] == nil {
+		p.mu.Unlock()
+		return
+	}
+	spare := p.sessions[1]
+	spare.mu.Lock()
+	remaining := burstIdle - time.Since(spare.lastUse)
+	if spare.refs > 0 {
+		remaining = burstIdle
+	}
+	if remaining > 0 {
+		spare.mu.Unlock()
+		p.burstTimer.Reset(remaining)
+		p.mu.Unlock()
+		return
+	}
+	spare.retired = true
+	spare.mu.Unlock()
+	p.sessions[1] = nil
+	p.mu.Unlock()
+	spare.retire()
 }
 
 func newProxySessionPool(size int, create func() (proxySession, error), setCreateToken ...func(string)) (*proxySessionPool, error) {
@@ -76,7 +142,7 @@ func newProxySessionPool(size int, create func() (proxySession, error), setCreat
 				go pool.replenishSlot(i)
 			}
 		}
-	} else {
+	} else if size > 1 {
 		logx.Info("upstream proxy session pool established size=%d affinity=client-ip failover=enabled", successes)
 	}
 	return pool, nil
@@ -211,12 +277,19 @@ func (p *proxySessionPool) openTunnel(authority, clientKey string) (net.Conn, er
 			}
 			continue
 		}
+		if p.burst && slot == 0 {
+			p.considerBurst(pooled)
+		}
 		conn, err := session.OpenTunnel(authority)
 		if err == nil {
 			p.rememberClientSlot(clientKey, start, slot)
+			release := pooled.release
+			if p.burst && slot == 1 {
+				release = pooled.releaseBurstTunnel
+			}
 			return &pooledTunnelConn{
 				Conn:    conn,
-				release: pooled.release,
+				release: release,
 			}, nil
 		}
 		pooled.release()
@@ -284,6 +357,9 @@ func (p *proxySessionPool) Close() error {
 		close(p.done)
 		p.mu.Lock()
 		p.closed = true
+		if p.burstTimer != nil {
+			p.burstTimer.Stop()
+		}
 		sessions = append(sessions, p.sessions...)
 		for i := range p.sessions {
 			p.sessions[i] = nil
@@ -320,6 +396,13 @@ func (p *proxySessionPool) retireSlot(i int, expected *pooledProxySession) {
 		return
 	}
 	p.sessions[i] = nil
+	if p.burst && i == 1 {
+		if p.burstTimer != nil {
+			p.burstTimer.Stop()
+		}
+		p.mu.Unlock()
+		return
+	}
 	p.mu.Unlock()
 
 	go p.replenishSlot(i)
@@ -336,14 +419,29 @@ func (p *proxySessionPool) replenishSlot(i int) {
 
 		session, err := p.create()
 		if err != nil {
+			if p.burst && i == 1 {
+				return
+			}
 			logx.Warn("replenishing upstream session failed slot=%d err=%s", i+1, logx.Err(err))
 			if !p.waitOrClosed(upstreamSessionRetryDelay) {
 				return
 			}
 			continue
 		}
-		if err := p.applyCurrentToken(session); err != nil {
+		// Serialize the final token check and publication with UpdateToken's
+		// snapshot, including when a pass rotates during a background dial.
+		p.mu.Lock()
+		if p.closed || p.sessions[i] != nil {
+			p.mu.Unlock()
 			_ = session.Close()
+			return
+		}
+		if err := p.applyCurrentToken(session); err != nil {
+			p.mu.Unlock()
+			_ = session.Close()
+			if p.burst && i == 1 {
+				return
+			}
 			logx.Warn("applying renewed token to replenished upstream session failed slot=%d err=%s", i+1, logx.Err(err))
 			if !p.waitOrClosed(upstreamSessionRetryDelay) {
 				return
@@ -352,13 +450,11 @@ func (p *proxySessionPool) replenishSlot(i int) {
 		}
 
 		pooled := newPooledProxySession(session)
-		p.mu.Lock()
-		if p.closed || p.sessions[i] != nil {
-			p.mu.Unlock()
-			_ = pooled.closeNow()
-			return
-		}
 		p.sessions[i] = pooled
+		if p.burst && i == 1 {
+			pooled.lastUse = time.Now()
+			p.burstTimer = time.AfterFunc(burstIdle, p.trimBurst)
+		}
 		p.mu.Unlock()
 		logx.Info("upstream proxy session replenished slot=%d", i+1)
 		return
@@ -401,24 +497,31 @@ func (p *pooledProxySession) needsRetire() bool {
 }
 
 func (p *pooledProxySession) release() {
-	session := p.releaseLocked()
-	if session != nil {
-		_ = session.Close()
-	}
+	p.releaseRef(false)
 }
 
-func (p *pooledProxySession) releaseLocked() proxySession {
+func (p *pooledProxySession) releaseBurstTunnel() {
+	p.releaseRef(true)
+}
+
+func (p *pooledProxySession) releaseRef(burstTunnel bool) {
 	p.mu.Lock()
-	defer p.mu.Unlock()
+	// Count idle time from the end of real traffic. Periodic health checks
+	// and token updates also take references and must not keep a spare warm.
+	if burstTunnel {
+		p.lastUse = time.Now()
+	}
+	var session proxySession
 	if p.refs > 0 {
 		p.refs--
 	}
-	if p.refs == 0 && p.retired && p.session != nil {
-		session := p.session
-		p.session = nil
-		return session
+	if p.refs == 0 && p.retired {
+		session, p.session = p.session, nil
 	}
-	return nil
+	p.mu.Unlock()
+	if session != nil {
+		_ = session.Close()
+	}
 }
 
 func (p *pooledProxySession) retire() {

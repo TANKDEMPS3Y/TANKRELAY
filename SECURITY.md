@@ -13,6 +13,20 @@ No firewall or NAT rule is changed. Limit inbound TCP/8080 to the Windows
 client's IP when possible. Public/provider reachability has not been tested;
 see [ACCOUNTS.md](ACCOUNTS.md) and [Phase 5](reports/PHASE5-REPORT.md).
 
+## Country routing and DNS
+
+The relay accepts TCP ports 80, 443, 8080 and 8443 via CONNECT and UDP ports
+80, 443, 3478, 8080, 8443 and 49152–65534 via CONNECT-UDP. Other ports,
+including DNS on port 53, are refused. A failed tunnel is never retried as a
+direct connection to its destination or with another country's account.
+The service still connects to control services and resolves upstream servers.
+
+Have the client pass hostnames to SOCKS5 (`socks5h`) and disable client-side
+direct fallback. Local DNS, WebRTC and applications that bypass the listener
+are outside the relay's control. Country ownership applies to the relay's
+account store. Keep `country-accounts.json`, `enabled-countries` and the
+`countries/` directory with the account store in private backups.
+
 ## Account bridge transport
 
 The Windows Core creates a one-account native Arman ZIP and wraps it with

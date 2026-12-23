@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"runtime"
 	"runtime/pprof"
 	"strconv"
 	"strings"
@@ -15,9 +16,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/armanlife/arman-vpn-client/core/internal/config"
 	coreproxy "github.com/armanlife/arman-vpn-client/core/internal/proxy"
 	netproxy "golang.org/x/net/proxy"
-	"runtime"
 )
 
 // Set ARMAN_FIXTURE_COUNTRIES=0,1,2,4 to collect a repeatable local-fixture
@@ -50,9 +51,10 @@ func TestLocalFixtureResourceFootprint(t *testing.T) {
 		controller, listener := startFixtureCountry(t, fixture)
 		controllers = append(controllers, controller)
 		listeners = append(listeners, listener)
-		go coreproxy.ServeSOCKS(listener, coreproxy.NewSOCKSServer(controller, 5*time.Second, 0, 64))
+		go coreproxy.ServeSOCKS(listener, countrySOCKS(controller, config.Default()))
 		go controller.RunRenewalLoop()
 		go controller.RunQuotaMonitorLoop()
+		go controller.RunSessionRecoveryLoop()
 	}
 	t.Cleanup(func() {
 		for i := len(controllers) - 1; i >= 0; i-- {

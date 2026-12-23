@@ -8,6 +8,113 @@ import (
 	"time"
 )
 
+func TestRelayBurstOnlyOnOverlapAndReleasesIdleSlot(t *testing.T) {
+	primary, spare := &fakeProxySession{}, &fakeProxySession{}
+	var calls atomic.Int32
+	pool, err := newProxySessionPool(1, func() (proxySession, error) {
+		if calls.Add(1) == 1 {
+			return primary, nil
+		}
+		return spare, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool.enableBurst()
+	defer pool.Close()
+	open := func() interface{ Close() error } {
+		conn, err := pool.OpenTunnel("example.invalid:443")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return conn
+	}
+	_ = open().Close()
+	one := open()
+	defer one.Close()
+	if calls.Load() != 1 {
+		t.Fatal("serial traffic created an extra session")
+	}
+	two := open()
+	defer two.Close()
+	waitForCondition(t, time.Second, func() bool { return pool.slot(1) != nil })
+	three := open()
+	if calls.Load() != 2 || spare.openCount.Load() != 1 {
+		t.Fatal("overlapping traffic did not use the spare")
+	}
+	slot := pool.slot(1)
+	slot.mu.Lock()
+	slot.lastUse = time.Now().Add(-2 * burstIdle)
+	slot.mu.Unlock()
+	pool.trimBurst()
+	if spare.closeCount.Load() != 0 {
+		t.Fatal("active spare closed")
+	}
+	_ = three.Close()
+	pool.trimBurst()
+	if pool.slot(1) == nil {
+		t.Fatal("long-lived tunnel did not start a new idle window on close")
+	}
+	slot.mu.Lock()
+	slot.lastUse = time.Now().Add(-2 * burstIdle)
+	slot.mu.Unlock()
+	_ = pool.IsAlive()
+	pool.trimBurst()
+	if pool.slot(1) != nil || spare.closeCount.Load() != 1 || !pool.IsAlive() {
+		t.Fatal("idle pool did not shrink to the primary session")
+	}
+}
+
+func TestBurstDialFinishesAfterRenewalOrShutdown(t *testing.T) {
+	for _, shutdown := range []bool{false, true} {
+		primary, spare := &fakeProxySession{}, &fakeProxySession{token: "initial"}
+		started, resume := make(chan struct{}), make(chan struct{})
+		var calls atomic.Int32
+		pool, err := newProxySessionPool(1, func() (proxySession, error) {
+			if calls.Add(1) == 1 {
+				return primary, nil
+			}
+			close(started)
+			<-resume
+			return spare, nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		pool.enableBurst()
+		t.Cleanup(func() { _ = pool.Close() })
+		for range 4 {
+			conn, err := pool.OpenTunnel("fixture.invalid:443")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = conn.Close() })
+		}
+		select {
+		case <-started:
+		case <-time.After(time.Second):
+			t.Fatal("spare dial never started")
+		}
+		if shutdown {
+			_ = pool.Close()
+		} else if err := pool.UpdateToken("renewed"); err != nil {
+			t.Fatal(err)
+		}
+		close(resume)
+		if shutdown {
+			waitForCondition(t, time.Second, func() bool { return spare.closeCount.Load() == 1 })
+		} else {
+			waitForCondition(t, time.Second, func() bool { return pool.slot(1) != nil })
+			if spare.currentToken() != "renewed" {
+				t.Fatal("stale token published with spare session")
+			}
+		}
+		if calls.Load() != 2 {
+			t.Fatalf("created %d connections during overlap", calls.Load())
+		}
+	}
+}
+
 func TestProxySessionPoolDistributesTunnels(t *testing.T) {
 	t.Parallel()
 

@@ -9,6 +9,26 @@ import (
 	"time"
 )
 
+func TestTunnelBufferAllocatesOnWriteAndReleasesAfterDrain(t *testing.T) {
+	b := newTunnelWriteBuffer(defaultTunnelWriteBufSize)
+	if b.buf != nil {
+		t.Fatal("unused tunnel reserved an upload buffer")
+	}
+	if _, err := b.Write([]byte("tail")); err != nil {
+		t.Fatal(err)
+	}
+	_ = b.Close()
+	if b.buf == nil {
+		t.Fatal("half-close lost pending upload")
+	}
+	if got, err := io.ReadAll(b); err != nil || string(got) != "tail" || b.buf != nil {
+		t.Fatalf("drained %q: %v", got, err)
+	}
+	if _, err := b.Write([]byte("again")); !errors.Is(err, io.ErrClosedPipe) || b.buf != nil {
+		t.Fatal("write after close")
+	}
+}
+
 func TestTunnelWriteBufferRoundTripsAcrossWraparound(t *testing.T) {
 	t.Parallel()
 

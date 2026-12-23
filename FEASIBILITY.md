@@ -61,9 +61,11 @@ These results are WSL Ubuntu 24.04 amd64 results. Local fixture resource samples
 
 ## Remaining required proof
 
-Use a valid Firefox account authorized for the service in an isolated Core data directory. With that account, run two explicitly selected country controllers simultaneously through their fixed loopback SOCKS5 ports, verify each public exit IP and country independently, and observe the shared account pool during concurrent use and renewal. Do not report a country as connected until the live exit check confirms it.
+For 1.0.28, assign separate authorized Firefox accounts to two countries in an isolated data directory. Run both controllers through their fixed loopback SOCKS5 ports, verify each public exit IP and country independently, and observe each pool during concurrent use and renewal. Confirm a country is connected with a live exit check.
 
 ## Phase 2 implementation and evidence
+
+This section records the historical Phase 2 design. The current service runs as root, uses dedicated country pools and installs from verified binaries. See [ARCHITECTURE.md](ARCHITECTURE.md) for the current design.
 
 A production-oriented manager implementation now lives in the Core worktree at `core/cmd/arman-proxy-manager`. It uses the Core account store and server-list cache, restores enabled country codes, validates Tor Automate's fixed ports, binds each active listener to `127.0.0.1`, and starts one controller/SOCKS server pair per country. Each country has an independent retry supervisor; a startup failure or listener exit is retried for that country without cancelling the other supervisors. The installed service unit is `systemd/tank-relay-proxy.service` and runs as the restricted `tank-relay` user.
 

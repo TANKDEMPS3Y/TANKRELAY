@@ -94,33 +94,40 @@ func TunnelMeter(token string) pingMeter {
 			return 0, err
 		}
 		defer session.Close()
-		best := time.Duration(0)
-		var lastErr error
-		for attempt := 0; attempt < pingAttempts && ctx.Err() == nil; attempt++ {
-			start := time.Now()
-			conn, err := session.OpenTunnel(PingTarget)
-			elapsed := time.Since(start)
-			if err != nil {
-				lastErr = err
-				var connectErr *proxyConnectHTTPError
-				if errors.As(err, &connectErr) {
-					break // a refusal does not change on retry
-				}
-				continue
-			}
-			_ = conn.Close()
-			if best == 0 || elapsed < best {
-				best = elapsed
-			}
-		}
-		if best > 0 {
-			return best, nil
-		}
-		if lastErr == nil {
-			lastErr = context.DeadlineExceeded
-		}
-		return 0, lastErr
+		return measureSession(ctx, session)
 	}
+}
+
+func measureSession(ctx context.Context, session proxySession) (time.Duration, error) {
+	// A fast CONNECT can complete in one clock tick. A zero duration is a
+	// valid result and must not discard an already established session.
+	var best time.Duration
+	var measured bool
+	var lastErr error
+	for attempt := 0; attempt < pingAttempts && ctx.Err() == nil; attempt++ {
+		start := time.Now()
+		conn, err := session.OpenTunnel(PingTarget)
+		elapsed := time.Since(start)
+		if err != nil {
+			lastErr = err
+			var connectErr *proxyConnectHTTPError
+			if errors.As(err, &connectErr) {
+				break // a refusal does not change on retry
+			}
+			continue
+		}
+		_ = conn.Close()
+		if !measured || elapsed < best {
+			best, measured = elapsed, true
+		}
+	}
+	if measured {
+		return best, nil
+	}
+	if lastErr == nil {
+		lastErr = context.DeadlineExceeded
+	}
+	return 0, lastErr
 }
 
 // PingRun says how PingLocations measures.

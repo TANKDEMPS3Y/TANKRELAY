@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -56,17 +57,19 @@ type countryRuntime struct {
 type countryStarter func(context.Context, string, config.Config, *proxy.AccountPool, []serverlist.Country, string, int) (*countryRuntime, error)
 
 type manager struct {
-	runtimes       map[string]*countryRuntime
-	mu             sync.Mutex
-	ctx            context.Context
-	cancel         context.CancelFunc
-	wg             sync.WaitGroup
-	closeOnce      sync.Once
-	startFn        countryStarter
-	store          *accounts.Store
-	accountManager *accounts.Manager
-	accountPool    *proxy.AccountPool
-	configPath     string
+	runtimes  map[string]*countryRuntime
+	mu        sync.Mutex
+	ctx       context.Context
+	cancel    context.CancelFunc
+	wg        sync.WaitGroup
+	closeOnce sync.Once
+	startFn   countryStarter
+	store     *accounts.Store
+	// countryPools are deliberately separate. A ProxyPass and its quota state
+	// must never be selected by another country's listener.
+	countryPools map[string]*proxy.AccountPool
+	assignments  *countryAssignments
+	configPath   string
 }
 
 func runManager(ctx context.Context, dataDir string, requested []string, verbose bool) error {
@@ -101,13 +104,43 @@ func runManagerSelection(ctx context.Context, dataDir, configDir, logDir string,
 		logx.EnableFile(logDir, true)
 	}
 	proxy.SetUpstreamIPVersion(cfg.Proxy.IPVersion)
+	statePath := filepath.Join(dataDir, "enabled-countries")
+	previous, err := loadEnabledCountries(statePath)
+	if err != nil {
+		return err
+	}
 	if restore {
-		requested = loadEnabledCountries(filepath.Join(dataDir, "enabled-countries"))
+		requested = previous
 	}
 	if err := validateCountryCodes(requested); err != nil {
 		return err
 	}
-	if err := securefile.WritePrivate(filepath.Join(dataDir, "enabled-countries"), []byte(strings.Join(requested, ",")+"\n")); err != nil {
+	var store *accounts.Store
+	var order []string
+	var assignments countryAssignments
+	if len(requested) != 0 || len(previous) != 0 {
+		store, order, err = service.OpenAccounts(paths, &cfg)
+		if err != nil {
+			return err
+		}
+		assignments, err = ensureCountryAssignments(dataDir, order, previous)
+		if err != nil {
+			return fmt.Errorf("load country account assignments: %w", err)
+		}
+		var owned []string
+		for _, code := range requested {
+			if len(assignments.enabledOrder(code, order)) == 0 {
+				if !restore {
+					return fmt.Errorf("%s needs at least one enabled dedicated account", code)
+				}
+				logx.Warn("country disabled: no dedicated account country=%s; assign with tankrelay country-manager", code)
+				continue
+			}
+			owned = append(owned, code)
+		}
+		requested = owned
+	}
+	if err := securefile.WritePrivate(statePath, []byte(strings.Join(requested, ",")+"\n")); err != nil {
 		return fmt.Errorf("save enabled countries: %w", err)
 	}
 	if len(requested) == 0 {
@@ -120,37 +153,28 @@ func runManagerSelection(ctx context.Context, dataDir, configDir, logDir string,
 		<-ctx.Done()
 		return nil
 	}
-	store, order, err := service.OpenAccounts(paths, &cfg)
-	if err != nil {
-		return err
-	}
 	_ = configLock.Close()
-	mgr, err := accounts.NewManager(store, order, accounts.Policy{ThresholdPercent: cfg.Accounts.SwitchThresholdPercent}, paths.State)
-	if err != nil {
-		return fmt.Errorf("load account manager: %w", err)
-	}
-	pools := proxy.NewAccountPool(store, mgr)
 	countries, err := loadCountries(ctx, paths.ServerList)
 	if err != nil {
 		return err
 	}
-	m := &manager{store: store, accountManager: mgr, accountPool: pools, configPath: paths.Config}
+	m := &manager{store: store, assignments: &assignments, configPath: paths.Config}
+	defer m.Close()
+	// Build the immutable country pool map before accepting reload requests.
+	if err := m.start(ctx, dataDir, cfg, order, countries, requested); err != nil {
+		return err
+	}
 	control, err := accountbridge.ListenReloadControl(accountbridge.ManagerControlPath(dataDir), m.reloadAccounts)
 	if err != nil {
 		return err
 	}
 	defer control.Close()
-	if err := m.start(ctx, dataDir, cfg, pools, countries, requested); err != nil {
-		m.Close()
-		return err
-	}
-	defer m.Close()
 	<-ctx.Done()
 	return nil
 }
 
 func (m *manager) reloadAccounts(ctx context.Context) error {
-	if m.store == nil || m.accountManager == nil || m.accountPool == nil {
+	if m.store == nil || m.assignments == nil {
 		return nil
 	}
 	if err := ctx.Err(); err != nil {
@@ -175,11 +199,10 @@ func (m *manager) reloadAccounts(ctx context.Context) error {
 			return fmt.Errorf("saving account order after import: %w", err)
 		}
 	}
-	if err := m.accountPool.ReloadAccounts(enabled); err != nil {
-		return err
-	}
-	if _, _, err := m.accountManager.SettleActive(); err != nil {
-		return fmt.Errorf("selecting an active account after import: %w", err)
+	for code, countryPool := range m.countryPools {
+		if err := countryPool.ReloadAccounts(m.assignments.enabledOrder(code, enabled)); err != nil {
+			return fmt.Errorf("reloading accounts for %s: %w", code, err)
+		}
 	}
 	return nil
 }
@@ -206,15 +229,19 @@ func loadCountries(ctx context.Context, path string) ([]serverlist.Country, erro
 	return filtered, nil
 }
 
-func loadEnabledCountries(path string) []string {
+func loadEnabledCountries(path string) ([]string, error) {
 	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
 	}
-	return splitCodes(string(data))
+	if err != nil {
+		return nil, err
+	}
+	codes := splitCodes(string(data))
+	return codes, validateCountryCodes(codes)
 }
 
-func (m *manager) start(ctx context.Context, dataDir string, cfg config.Config, pool *proxy.AccountPool, countries []serverlist.Country, requested []string) error {
+func (m *manager) start(ctx context.Context, dataDir string, cfg config.Config, enabled []string, countries []serverlist.Country, requested []string) error {
 	if err := validateCountryCodes(requested); err != nil {
 		return err
 	}
@@ -228,9 +255,27 @@ func (m *manager) start(ctx context.Context, dataDir string, cfg config.Config, 
 
 	m.ctx, m.cancel = context.WithCancel(ctx)
 	m.runtimes = make(map[string]*countryRuntime, len(requested))
+	if m.assignments != nil {
+		m.countryPools = make(map[string]*proxy.AccountPool, len(requested))
+		for _, code := range requested {
+			ids := m.assignments.enabledOrder(code, enabled)
+			selectionDir := filepath.Join(dataDir, "countries", code)
+			if err := securefile.EnsurePrivateDir(selectionDir); err != nil {
+				return fmt.Errorf("create account state directory for %s: %w", code, err)
+			}
+			// An empty manager is intentional. Its supervisor records a closed
+			// country instead of making one country's missing assignment prevent
+			// every other assigned country from starting.
+			countryManager, err := accounts.NewManager(m.store, ids, accounts.Policy{ThresholdPercent: cfg.Accounts.SwitchThresholdPercent}, filepath.Join(selectionDir, "account-state.json"))
+			if err != nil {
+				return fmt.Errorf("load account manager for %s: %w", code, err)
+			}
+			m.countryPools[code] = proxy.NewAccountPool(m.store, countryManager)
+		}
+	}
 	for _, code := range requested {
 		m.wg.Add(1)
-		go m.superviseCountry(m.ctx, dataDir, cfg, pool, countries, code, fixedPort(code))
+		go m.superviseCountry(m.ctx, dataDir, cfg, m.countryPools[code], countries, code, fixedPort(code))
 	}
 	return nil
 }
@@ -307,13 +352,12 @@ func (m *manager) startCountry(ctx context.Context, dataDir string, cfg config.C
 	if err := securefile.EnsurePrivateDir(selectionDir); err != nil {
 		return nil, err
 	}
-	selected, _, err := proxy.ResolveWithStateAndCountry("", code, countries, filepath.Join(selectionDir, "selection.json"), nil)
-	if err != nil {
-		return nil, fmt.Errorf("select %s: %w", code, err)
+	if pool == nil || len(pool.Accounts()) == 0 {
+		return nil, fmt.Errorf("country %s has no dedicated account; assign one with tankrelay country-manager", code)
 	}
-	upstreamURL, err := proxy.NormalizeURL(selected.Addr)
-	if err != nil {
-		return nil, fmt.Errorf("normalize %s server: %w", code, err)
+	location := proxy.FilterTargets(proxy.ConnectCandidates(countries), []string{code})
+	if len(location) == 0 {
+		return nil, fmt.Errorf("no CONNECT servers for %s", code)
 	}
 	passCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	auth, pass, err := pool.AcquirePass(passCtx, cfg.Network.GuardianEndpoint)
@@ -324,20 +368,17 @@ func (m *manager) startCountry(ctx context.Context, dataDir string, cfg config.C
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	controller, err := proxy.NewController(proxy.ControllerConfig{
-		Guardian:       cfg.Network.GuardianEndpoint,
-		ProxyURL:       upstreamURL,
-		Timeout:        20 * time.Second,
-		Auth:           auth,
-		Pass:           pass,
-		Transports:     proxy.TransportOrder(cfg.Proxy.Transport),
-		Sessions:       cfg.Proxy.UpstreamConnections,
-		StatusFile:     filepath.Join(selectionDir, "status.json"),
-		Accounts:       pool,
-		ChosenLocation: true,
-		Server:         selected,
-		Location:       proxy.LocationCandidates(countries, code),
-		Failover:       proxy.NewServerFailover(filepath.Join(selectionDir, "selection.json")),
+	controller, err := proxy.NewCountryController(ctx, code, filepath.Join(selectionDir, "selection.json"), proxy.ControllerConfig{
+		Guardian:   cfg.Network.GuardianEndpoint,
+		Timeout:    config.ConnectTimeout,
+		Auth:       auth,
+		Pass:       pass,
+		Transports: proxy.TransportOrder(cfg.Proxy.Transport),
+		Sessions:   cfg.Proxy.UpstreamConnections,
+		Burst:      !cfg.Proxy.DisableRelayBurst,
+		StatusFile: filepath.Join(selectionDir, "status.json"),
+		Accounts:   pool,
+		Location:   location,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("connect %s: %w", code, err)
@@ -349,8 +390,7 @@ func (m *manager) startCountry(ctx context.Context, dataDir string, cfg config.C
 		_ = controller.Close()
 		return nil, fmt.Errorf("listen %s on 127.0.0.1:%d: %w", code, port, err)
 	}
-	server := proxy.NewSOCKSServer(controller, config.HandshakeTimeout, config.IdleTimeout, cfg.Proxy.MaxConnections)
-	server.Auth = proxy.SOCKSCredentials(cfg.Proxy.Username, cfg.Proxy.Password)
+	server := countrySOCKS(controller, cfg)
 	runtime := &countryRuntime{code: code, port: port, listener: listener, controller: controller, serveDone: make(chan struct{})}
 	if err := ctx.Err(); err != nil {
 		_ = listener.Close()
@@ -375,6 +415,34 @@ func (m *manager) startCountry(ctx context.Context, dataDir string, cfg config.C
 	go controller.RunSessionRecoveryLoop()
 	logx.Info("country SOCKS5 started country=%s listen=127.0.0.1:%d", code, port)
 	return runtime, nil
+}
+
+// Expose only this country's CONNECT and CONNECT-UDP. All clients arrive from
+// loopback; per-IP affinity would pin every stream to the same pool slot.
+type countryUpstream struct{ controller *proxy.Controller }
+
+func (u countryUpstream) OpenTunnel(target string) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(target)
+	if err != nil || host == "" || !proxy.PortAllowed(port) {
+		return nil, errors.New("destination not supported by country proxy")
+	}
+	return u.controller.OpenTunnel(target)
+}
+
+func (u countryUpstream) OpenUDP(target, _ string) (proxy.UDPTunnel, error) {
+	host, port, err := net.SplitHostPort(target)
+	if err != nil || host == "" || !proxy.UDPPortAllowed(port) {
+		return nil, proxy.ErrUDPPort
+	}
+	return u.controller.OpenUDP(target, "")
+}
+
+func countrySOCKS(controller *proxy.Controller, cfg config.Config) *proxy.SOCKSServer {
+	server := proxy.NewSOCKSServer(countryUpstream{controller}, config.HandshakeTimeout, config.IdleTimeout, cfg.Proxy.MaxConnections)
+	server.Auth = proxy.SOCKSCredentials(cfg.Proxy.Username, cfg.Proxy.Password)
+	server.Allow = func(_ string, port string) bool { return proxy.PortAllowed(port) }
+	server.AllowUDP = func(_ string, port string) bool { return proxy.UDPPortAllowed(port) }
+	return server
 }
 
 func (m *manager) stopCountry(runtime *countryRuntime) {

@@ -321,6 +321,10 @@ func (s *Store) Remove(id string) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// Both the offline Core command and the daemon use this deletion path.
+	if err := CheckUnassigned(filepath.Dir(s.dir), id); err != nil {
+		return err
+	}
 	return os.RemoveAll(filepath.Join(s.dir, id))
 }
 

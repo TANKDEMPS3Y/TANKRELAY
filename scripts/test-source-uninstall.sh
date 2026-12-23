@@ -71,7 +71,10 @@ grep -q 'purged its runtime data' "$WORK/purge.out"
 test ! -e "$WORK/data"
 test ! -e "$WORK/config"
 test ! -e "$WORK/install"
-! grep -Eq '^(userdel|groupdel) ' "$TANK_TEST_CALLS"
+if grep -Eq '^(userdel|groupdel) ' "$TANK_TEST_CALLS"; then
+  echo 'FAIL: uninstall tried to remove a user or group' >&2
+  exit 1
+fi
 test -f "$WORK/tank-relay.service"
 
 echo 'PASS: source uninstall cancellation, default state preservation, purge cancellation, and separately confirmed purge'

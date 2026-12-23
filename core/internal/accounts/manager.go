@@ -151,6 +151,14 @@ func (m *Manager) Len() int {
 	return len(m.order)
 }
 
+// Contains reports whether the ID is in this manager's enabled account set.
+func (m *Manager) Contains(id string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	_, ok := m.accounts[id]
+	return ok
+}
+
 // Accounts returns a snapshot of the enabled accounts in priority order.
 func (m *Manager) Accounts() []Account {
 	m.mu.Lock()

@@ -15,8 +15,8 @@ while [ "$#" -gt 0 ]; do
 done
 case "$url" in
   https://api.github.com/repos/TANKDEMPS3Y/TANKRELAY/releases/latest)
-    printf '{"tag_name":"v1.0.26"}\n' >"$output" ;;
-  https://github.com/TANKDEMPS3Y/TANKRELAY/releases/download/v1.0.26/*)
+    printf '{"tag_name":"v1.0.28"}\n' >"$output" ;;
+  https://github.com/TANKDEMPS3Y/TANKRELAY/releases/download/v1.0.28/*)
     cp "$TANK_TEST_RELEASE/${url##*/}" "$output" ;;
   *) echo "Unexpected download URL: $url" >&2; exit 1 ;;
 esac
@@ -28,7 +28,7 @@ EOF
 chmod +x "$WORK/mock/"*
 export PATH="$WORK/mock:$PATH"
 make_fixture() {
-  local arch="$1" root="tank-relay-linux-$1"
+  local root="tank-relay-linux-$1"
   mkdir -p "$WORK/payload/$root"
   printf '#!/bin/sh\nexit 99\n' >"$WORK/payload/$root/install.sh"
   (cd "$WORK/payload/$root" && sha256sum install.sh >SHA256SUMS.txt)
@@ -44,7 +44,7 @@ expect_fail() {
 make_fixture amd64
 bash "$ROOT/install.sh" --verify-only >"$WORK/result"
 grep -q 'nothing installed' "$WORK/result"
-TANK_RELAY_VERSION=v1.0.26 bash "$ROOT/install.sh" --verify-only >"$WORK/result"
+TANK_RELAY_VERSION=v1.0.28 bash "$ROOT/install.sh" --verify-only >"$WORK/result"
 export TANK_TEST_ARCH=aarch64
 make_fixture arm64
 bash "$ROOT/install.sh" --verify-only >"$WORK/result"

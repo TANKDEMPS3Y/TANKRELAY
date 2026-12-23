@@ -166,9 +166,26 @@ PY
 build_one amd64 tank-relay-linux-amd64
 build_one arm64 tank-relay-linux-arm64
 
+assets=(tank-relay-linux-amd64.tar.gz tank-relay-linux-arm64.tar.gz)
+if [ "${TANK_RELAY_INCLUDE_LOGIN:-0}" = 1 ]; then
+  # These clients use the same account-transfer-v1 protocol as the new server.
+  # Keep the original builds and version labels, and verify the actual copies.
+  for client in TANK-Relay-Login-Windows-x64.zip TANK-Relay-Login-Android-1.0.26.apk; do
+    # The portable ZIP has no version in its filename. Prefer the published
+    # copy over a development build and verify both apps against v1.0.26.
+    input="$ROOT/dist/$client"
+    if [ -f "$ROOT/dist/release-upload/$client" ]; then
+      input="$ROOT/dist/release-upload/$client"
+    fi
+    install -m 0644 "$input" "$TEMP_ROOT/$client"
+    assets+=("$client")
+  done
+  (cd "$TEMP_ROOT" && sha256sum --check "$HERE/login-1.0.26.sha256")
+  mv "$TEMP_ROOT"/TANK-Relay-Login-* "$RELEASE_DIR/"
+fi
 (
   cd "$RELEASE_DIR"
-  sha256sum tank-relay-linux-amd64.tar.gz tank-relay-linux-arm64.tar.gz >SHA256SUMS.txt
+  sha256sum "${assets[@]}" >SHA256SUMS.txt
 )
 
 log "release archives and SHA256SUMS.txt are in $RELEASE_DIR"

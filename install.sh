@@ -33,11 +33,11 @@ fi
 
 # Only small runtime utilities are installed if missing; no compiler/toolchain.
 missing=0
-for tool in curl tar gzip sha256sum awk grep sed od systemctl systemd-analyze ss install stat find mktemp; do
+for tool in curl tar gzip sha256sum awk grep sed od systemctl systemd-analyze ss install stat find mktemp flock; do
   command -v "$tool" >/dev/null 2>&1 || missing=1
 done
 if [ "$missing" = 1 ] || [ ! -r /etc/ssl/certs/ca-certificates.crt ]; then
-  [ "$VERIFY_ONLY" = 0 ] || die 'install curl ca-certificates tar gzip coreutils gawk grep sed systemd iproute2 findutils first'
+  [ "$VERIFY_ONLY" = 0 ] || die 'install curl ca-certificates tar gzip coreutils gawk grep sed systemd iproute2 findutils util-linux first'
   command -v apt-get >/dev/null 2>&1 || die 'apt-get is needed to install missing runtime utilities'
   log 'Installing missing runtime prerequisites (no Go or compiler).'
   apt-get update
@@ -49,7 +49,7 @@ download() {
 }
 WORK="$(mktemp -d)"
 if [ "$RELEASE_TAG" = latest ]; then
-  download "https://api.github.com/repos/$REPOSITORY/releases/latest" "$WORK/release.json" || die 'could not resolve latest release; retry or set TANK_RELAY_VERSION=v1.0.26'
+  download "https://api.github.com/repos/$REPOSITORY/releases/latest" "$WORK/release.json" || die 'could not resolve latest release; retry or set TANK_RELAY_VERSION=v1.0.28'
   RELEASE_TAG="$(sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$WORK/release.json")"
 fi
 [[ "$RELEASE_TAG" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.-]+)?$ ]] || die 'invalid release tag'

@@ -14,6 +14,16 @@ administrator with `sudo tankrelay accounts add`. TANK Relay does not change
 firewall or NAT settings. Limit inbound TCP/8080 to the transfer client's
 address where possible and remove the rule after use.
 
+Country listeners send destinations through the selected country's upstream.
+They reject unsupported ports and fail a request if the upstream is unavailable.
+Allowed TCP ports: 80, 443, 8080 and 8443. Allowed UDP ports: 80, 443, 3478,
+8080, 8443 and 49152–65534. TCP and UDP port 53 are blocked.
+
+Send domain names to SOCKS5 (`socks5h://127.0.0.1:9080` for Germany) and disable
+direct fallback in the client. A proxy cannot intercept a client's local DNS,
+WebRTC or other traffic sent outside SOCKS5. The relay still needs networking
+for server discovery, account verification and upstream connections.
+
 ## Account data
 
 Config is stored in `/etc/tank-relay/config.json`; account data and the
@@ -45,5 +55,6 @@ erasure, and a crash can leave temporary data behind.
 `sudo ./uninstall.sh` preserves config, account data, keys, country state,
 logs, and migration backups. `sudo ./uninstall.sh --purge` explicitly removes
 those paths. Back up `/etc/tank-relay/config.json`,
-`/var/lib/tank-relay/enabled-countries`, and the complete
+`/var/lib/tank-relay/enabled-countries`, `/var/lib/tank-relay/country-accounts.json`,
+`/var/lib/tank-relay/countries/`, and the complete
 `/var/lib/tank-relay/accounts/` directory together.

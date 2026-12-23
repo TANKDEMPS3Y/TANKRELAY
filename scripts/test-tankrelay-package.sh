@@ -2,9 +2,11 @@
 # Staged package lifecycle and OS-gate checks. No host installation is changed.
 set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
-ARCHIVE="${TANK_RELAY_PACKAGE_ARCHIVE:-$ROOT/dist/release/tank-relay-linux-amd64.tar.gz}"
+RELEASE_DIR="${TANK_RELAY_RELEASE_DIR:-$ROOT/dist/release}"
+ARCHIVE="${TANK_RELAY_PACKAGE_ARCHIVE:-$RELEASE_DIR/tank-relay-linux-amd64.tar.gz}"
 WORK="$(mktemp -d)"
 trap 'rm -rf -- "$WORK"' EXIT
+trap 'echo "Package check failed at line $LINENO: $BASH_COMMAND" >&2' ERR
 [ -f "$ARCHIVE" ] || { echo "Missing release archive: $ARCHIVE" >&2; exit 1; }
 tar -xzf "$ARCHIVE" -C "$WORK"
 PACKAGE="$WORK/tank-relay-linux-amd64"
@@ -33,7 +35,7 @@ make_os_release() {
 }
 
 install_stage() {
-  local version="$1" stage="$2" os_release="$WORK/os-$version"
+  local version="$1" stage="$2" os_release="$WORK/os-$1"
   make_os_release "$version" "$os_release"
   TANK_RELAY_STAGING_ROOT="$stage" \
     TANK_RELAY_OS_RELEASE_FILE="$os_release" \
@@ -45,7 +47,10 @@ install_stage() {
   test "$(stat -c '%a' "$stage/etc/tank-relay")" = 700
   test "$(stat -c '%a' "$stage/var/lib/tank-relay")" = 700
   test "$(stat -c '%a' "$stage/etc/tank-relay/config.json")" = 600
-  ! grep -Eq '^(User|Group)=' "$stage/etc/systemd/system/tank-relay-proxy.service"
+  if grep -Eq '^(User|Group)=' "$stage/etc/systemd/system/tank-relay-proxy.service"; then
+    echo 'FAIL: unexpected service user or group override' >&2
+    exit 1
+  fi
   grep -q '^StartLimitIntervalSec=0$' "$stage/etc/systemd/system/tank-relay-proxy.service"
   grep -q 'no separate service account is created' "$WORK/install-$version.out"
   grep -q 'daemon-reload' "$TANK_TEST_LOG"
@@ -54,6 +59,54 @@ install_stage() {
 for version in 22.04 24.04 26.04; do
   install_stage "$version" "$WORK/stage-$version"
 done
+
+# An optional previous, trusted release exercises an actual upgrade in the
+# same staging root. systemd is mocked, so use the installed manager's offline
+# management path to run the first migration without contacting Mozilla.
+if [ -n "${TANK_RELAY_PREVIOUS_RELEASE_DIR:-}" ]; then
+  stage="$WORK/stage-upgrade"
+  data="$stage/var/lib/tank-relay"
+  bin="$stage/usr/local/libexec/tank-relay"
+  mkdir -p "$WORK/previous"
+  (cd "$TANK_RELAY_PREVIOUS_RELEASE_DIR" && sha256sum --check --quiet SHA256SUMS.txt)
+  tar -xzf "$TANK_RELAY_PREVIOUS_RELEASE_DIR/tank-relay-linux-amd64.tar.gz" -C "$WORK/previous"
+  TANK_RELAY_STAGING_ROOT="$stage" TANK_RELAY_SYSTEMCTL="$WORK/systemctl" \
+    "$WORK/previous/tank-relay-linux-amd64/install.sh" </dev/null >"$WORK/install-previous.out"
+  test "$("$bin/arman-vpn-core" -version)" = 1.0.26
+  for id in first second third; do
+    mkdir -p "$data/accounts/$id"
+    printf '{"id":"%s","email":"%s@example.invalid","status":"ready"}\n' "$id" "$id" >"$data/accounts/$id/account.json"
+  done
+  printf 'DE,US\n' >"$data/enabled-countries"
+  printf 'fixture-key\n' >"$data/accounts/secret.key"
+  test ! -e "$data/country-accounts.json"
+  sha256sum "$data/enabled-countries" "$data/accounts/secret.key" "$data/accounts/"*/account.json >"$WORK/previous.sha256"
+  # Exercise the old installed `tankrelay update` with the new release beside
+  # its checksums. The previous CLI did not verify local archives itself.
+  mkdir -p "$WORK/previous/bin"
+  printf '#!/bin/sh\necho 0\n' >"$WORK/previous/bin/id"
+  printf '#!/bin/sh\nexit 1\n' >"$WORK/previous/bin/curl"
+  chmod 0700 "$WORK/previous/bin/"*
+  sed -i -E "s|^([A-Z_]+=\")/|\1$stage/|" "$bin/tankrelay-cli"
+  sed -i "s|^exec /|exec $stage/|" "$stage/usr/local/bin/tankrelay"
+  (
+    cd "$(dirname -- "$ARCHIVE")"
+    sha256sum --check --quiet SHA256SUMS.txt
+    PATH="$WORK/previous/bin:$PATH" TANK_RELAY_STAGING_ROOT="$stage" \
+      TANK_RELAY_OS_RELEASE_FILE="$WORK/os-24.04" TANK_RELAY_SYSTEMCTL="$WORK/systemctl" \
+      "$stage/usr/local/bin/tankrelay" update </dev/null >"$WORK/upgrade.out"
+  )
+  grep -Fq 'Using local package 1.0.28.' "$WORK/upgrade.out"
+  cmp "$ROOT/scripts/tankrelay" "$bin/tankrelay-cli"
+  test "$("$bin/arman-vpn-core" -version)" = 1.0.28
+  manager=("$bin/tank-relay" -data-dir "$data" -config-dir "$stage/etc/tank-relay" -country-accounts)
+  "${manager[@]}" enable -country DE
+  test "$("${manager[@]}" assigned -country DE | cut -f1 | paste -sd, -)" = first,third
+  test "$("${manager[@]}" assigned -country US | cut -f1)" = second
+  test -z "$("${manager[@]}" free)"
+  sha256sum --check --quiet "$WORK/previous.sha256"
+  echo 'PASS: installed 1.0.26 CLI upgrade to 1.0.28, migration of shared accounts and preservation of country order, account files and key'
+fi
 
 for version in 20.04 27.04; do
   stage="$WORK/rejected-$version"

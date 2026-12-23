@@ -37,6 +37,16 @@ func NewAccountPool(store *accounts.Store, mgr *accounts.Manager) *AccountPool {
 	return &AccountPool{store: store, mgr: mgr, auths: make(map[string]*runtimeAuth)}
 }
 
+// Accounts returns the non-secret accounts this pool is allowed to use. A
+// country manager uses one pool per country; exposing the snapshot also lets
+// diagnostics prove that no pool contains another country's account.
+func (p *AccountPool) Accounts() []accounts.Account {
+	if p == nil || p.mgr == nil {
+		return nil
+	}
+	return p.mgr.Accounts()
+}
+
 // ReloadAccounts replaces the live account order after an external native
 // account import. Pass acquisition is serialized while the manager reloads,
 // and cached credentials are discarded so updated tokens are read next time.
@@ -56,6 +66,9 @@ func (p *AccountPool) ReloadAccounts(order []string) error {
 func (p *AccountPool) AuthFor(acc accounts.Account) (*runtimeAuth, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if !p.mgr.Contains(acc.ID) {
+		return nil, errors.New("account is outside this pool")
+	}
 	if auth, ok := p.auths[acc.ID]; ok {
 		return auth, nil
 	}
@@ -109,9 +122,7 @@ func (p *AccountPool) ActiveName() string {
 // account set aside at the switch threshold goes on with the pass it
 // supplied when no other account supplies one after all.
 func (p *AccountPool) AcquirePass(ctx context.Context, endpoint string) (*runtimeAuth, *guardian.ProxyPassInfo, error) {
-	// A shared pool may serve several country controllers. Serialize the
-	// account-selection transaction so concurrent renewals cannot both observe
-	// the same active account, rotate it, or overwrite its persisted state.
+	// Serialize account selection with reload and renewal in this pool only.
 	p.acquireMu.Lock()
 	defer p.acquireMu.Unlock()
 	previous, hadActive := p.mgr.Active()

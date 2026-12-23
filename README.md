@@ -23,6 +23,7 @@ TANK Relay is a self-hosted relay manager for people who want to run and manage 
 ## ✨ What you get
 
 - **One relay, many countries:** independently supervised country connections and local SOCKS5 listeners.
+- **Dedicated accounts:** give each country one or more accounts. A country can switch only between its own accounts.
 - **A predictable port map:** country endpoints use ports `9080`–`9129`; only enabled countries open listeners.
 - **A server you control:** run the manager as a systemd service on a supported Ubuntu Server host.
 - **Simple operations:** use the `tankrelay` terminal menu to manage accounts, countries, proxies, and the service.
@@ -63,7 +64,7 @@ Then open the management menu:
 sudo tankrelay
 ```
 
-The first run starts with **zero countries enabled**. In the menu, add a Firefox account, then enable the countries you want. The same account action is available from the shell:
+The first run starts with **zero countries enabled**. Choose **6. Enable Country**, pick a country, and enter one or more free account numbers (such as `1,3`). Choose **A** to import an account and refresh the list. To start a transfer directly:
 
 ```sh
 sudo tankrelay accounts add
@@ -72,6 +73,8 @@ sudo tankrelay accounts add
 See the complete [installation guide](INSTALLATION.md) for prerequisites, upgrades, migration, service checks, and uninstall options.
 
 **Updates:** run `sudo tankrelay update` to install a prebuilt release. Configuration and accounts are preserved. If `curl` is missing, first run `sudo apt-get update && sudo apt-get install -y curl ca-certificates`.
+
+For a [local upgrade from 1.0.26](INSTALLATION.md#local-upgrade-from-1026), verify the archive before running the old updater. Close the old menu, check `sudo tankrelay version` after the update, then reopen `sudo tankrelay`.
 
 
 ## 🔐 Add an account from Windows or Android
@@ -88,6 +91,10 @@ On Windows, Microsoft Edge WebView2 Runtime is required. The sign-in app does no
 
 ## 🌍 Country proxies
 
+In **1.0.28**, choose **22. Country Manager** or run `sudo tankrelay country-manager` to review priority, add accounts or release them. Disabling a country keeps its assignments. Before moving its last enabled account, assign a replacement or disable the country. Saving changes briefly restarts an active service. On upgrade from shared accounts, review the automatic assignments in [the migration guide](INSTALLATION.md#migration).
+
+Arman Core compares up to three available HTTP/2 servers in that country and reuses the fastest measured connection. Parallel tunnels can use a temporary second session. Actual latency and throughput depend on your VPS, upstream and destination. See [connection settings](USAGE.md#socks5-endpoints).
+
 Each enabled country has its own SOCKS5 listener on the Linux server, bound to `127.0.0.1` on its assigned port in the `9080`–`9129` range. Inactive countries do not open listeners. A usable account and upstream connection are required for a listener to carry traffic.
 
 Use the `tankrelay` menu to view enabled countries, active proxies, and connection status. The complete country-to-port map is in [COUNTRIES-AND-PORTS.md](COUNTRIES-AND-PORTS.md). Listeners bind to loopback; do not expose them directly to the public internet. For remote administration, use a protected network path such as an SSH tunnel.
@@ -103,7 +110,7 @@ The interactive menu covers:
 | Menu area | Actions |
 |---|---|
 | Accounts | Add, list, remove, and inspect accounts |
-| Countries | List, enable, disable, or disable all countries |
+| Countries | List, enable, disable, and manage dedicated accounts |
 | Proxies | View active endpoints, test SOCKS5 egress, and inspect details |
 | Service | Check status, start, stop, restart, and view logs |
 | Maintenance | Check for updates, update, repair, or uninstall |
@@ -115,6 +122,7 @@ The service runs independently of the foreground menu. Exiting the menu or closi
 - Keep the temporary TCP/8080 account portal restricted and short-lived; close any temporary firewall opening when transfer is complete.
 - Keep `/etc/tank-relay/` and `/var/lib/tank-relay/` private. The account encryption key must remain with its encrypted account records.
 - SOCKS5 listeners bind to loopback by default. Do not make them publicly reachable without adding your own secure access controls.
+- Use remote hostname resolution (e.g. `socks5h://127.0.0.1:9080`) and disable fallback in the client. The relay blocks unsupported ports and never dials a failed destination directly. Traffic sent outside the proxy is outside its control.
 - The Windows and Android sign-in tools are for transferring accounts to a TANK Relay server; they are not the server and do not replace a VPN client.
 - Review [SECURITY.md](SECURITY.md) for additional details and responsible disclosure guidance.
 

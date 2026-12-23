@@ -13,6 +13,12 @@ three Ubuntu OS gate values are also checked using staged `os-release` files.
 Native Ubuntu Server runtime and native ARM64 installation have not been
 validated; see [the Phase 6 report](../../reports/PHASE6-REPORT.md).
 
-The package starts with no enabled countries. Country listeners bind only to
-loopback. The one-use account upload portal starts only when an administrator
-runs `sudo tankrelay accounts add` in the foreground.
+The package starts with no enabled countries. Run `sudo tankrelay`, choose
+**6**, select a country, then select one or more free accounts (for example,
+`1,3`). Press **A** to import one from Windows or Android. Use **22. Country
+Manager** to review or change the assignments. Each country needs its own
+account. See `ACCOUNTS.md` before upgrading a shared-account installation.
+
+Country listeners bind only to loopback. Use `socks5h` for remote hostname
+resolution. See `SECURITY.md` for supported ports and client settings. The
+one-use upload portal starts only on an administrator's explicit request.

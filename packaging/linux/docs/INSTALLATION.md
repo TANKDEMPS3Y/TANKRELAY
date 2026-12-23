@@ -9,12 +9,15 @@ The archive contains the manager, Arman VPN Core, a systemd service, the
 `tankrelay` operator command, the default Core config, and the country/port
 map. The installed service does not require Go.
 
-Verify the downloaded archive against `dist/release/SHA256SUMS.txt`, then:
+Keep the release's `SHA256SUMS.txt` beside the archive. Verify the matching
+entry before extracting it. For AMD64:
 
 ```sh
+grep '  tank-relay-linux-amd64.tar.gz$' SHA256SUMS.txt | sha256sum -c -
 tar -xzf tank-relay-linux-amd64.tar.gz
 cd tank-relay-linux-amd64
 sudo ./install.sh
+sudo tankrelay version
 sudo systemctl status tank-relay-proxy.service
 sudo tankrelay status
 ```
@@ -28,9 +31,8 @@ checks for the Ubuntu `systemd`, `ca-certificates`, `passwd`, `util-linux`,
 failure was an installer version gate that previously admitted only 24.04; the
 gate and its staged tests now cover all three requested versions. Package
 lifecycle ran on Ubuntu 24.04.5 under WSL2 AMD64, not native Ubuntu Server.
-ARM64 archives were cross-compiled and inspected on AMD64; native ARM64
-installation and runtime testing have not been performed. See
-`BUILD-REPORT.md` for the validation scope.
+The ARM64 Core version and the manager's assignment commands were checked
+under QEMU on AMD64. Native ARM64 installation and operation remain untested.
 
 ## First start
 
@@ -40,6 +42,10 @@ private directories at `/etc/tank-relay`, `/var/lib/tank-relay`, and
 `/var/log/tank-relay`. All countries start disabled. No port from 9080 through
 9129 should listen until a country has been enabled and its account pass is
 ready. Country listeners bind to loopback.
+
+Use `sudo tankrelay` → **6** to assign one or more free accounts and enable a
+country. Use **22** to change assignments. `sudo tankrelay test DE` checks the
+German listener and reports the observed exit once the connection is ready.
 
 The temporary one-use transfer portal remains off. Run
 `sudo tankrelay accounts add` in the foreground only when transferring an
@@ -58,13 +64,17 @@ This setting does not open a firewall or provider security-group rule.
 
 Extract the replacement architecture-matched archive and run `sudo ./install.sh`
 from its directory. Existing config, account records, `accounts/secret.key`,
-country selection, and logs are retained. Existing runtime data is changed to
+country assignments and logs are retained. On older installations with shared
+accounts, review the one-time assignment rules in `ACCOUNTS.md` before updating.
+Existing runtime data is changed to
 root ownership for the root service. If legacy
 `/var/lib/arman-proxy-manager` data exists and the TANK Relay data directory is
 empty, the installer makes a root-only backup before copying it.
 
-Package installations update by installing a new archive; `tankrelay update`
-does not build source code.
+`sudo tankrelay update` installs a prebuilt archive. `sudo tankrelay repair`
+reinstalls the program files. For a local update or repair, run the command
+from the directory containing the archive and its matching `SHA256SUMS.txt`.
+The CLI checks the archive and extracted files before running the installer.
 
 ## Remove
 

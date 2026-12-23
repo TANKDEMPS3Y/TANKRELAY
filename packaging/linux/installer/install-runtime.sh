@@ -59,6 +59,7 @@ check_os() {
     os_release="$TANK_RELAY_OS_RELEASE_FILE"
   fi
   [ -r "$os_release" ] || die "cannot identify the operating system"
+  # shellcheck source=/etc/os-release
   . "$os_release"
   [ "${ID:-}" = ubuntu ] || die "only Ubuntu 22.04, 24.04, and 26.04 are supported"
   case "${VERSION_ID:-}" in 22.04|24.04|26.04) ;; *) die "unsupported Ubuntu version: ${VERSION_ID:-unknown}; Ubuntu 22.04, 24.04, or 26.04 is required" ;; esac
@@ -89,7 +90,7 @@ check_architecture() {
 
 check_dependencies() {
   local command_name missing=()
-  for command_name in systemctl systemd-analyze install stat awk grep find sha256sum od ss sed tr wc paste mktemp chown chmod mv journalctl tar; do
+  for command_name in systemctl systemd-analyze install stat awk grep find sha256sum od ss sed tr wc paste mktemp chown chmod mv journalctl tar flock; do
     command -v "$command_name" >/dev/null 2>&1 || missing+=("$command_name")
   done
   [ "${#missing[@]}" -eq 0 ] ||

@@ -17,9 +17,27 @@ func main() {
 	countries := flag.String("countries", "", "comma-separated country codes to enable (empty restores state)")
 	disableAll := flag.Bool("disable-all", false, "close all country listeners and persist an empty country selection")
 	verbose := flag.Bool("verbose", false, "enable verbose Core logging")
+	countryAccounts := flag.String("country-accounts", "", "one-shot country account command: list, free, assigned, assign, unassign, enable, disable")
+	country := flag.String("country", "", "country code for a country account command")
+	accountIDs := flag.String("account-ids", "", "comma-separated dedicated account IDs (priority order)")
 	flag.Parse()
 	if flag.NArg() != 0 {
 		fmt.Fprintln(os.Stderr, "unexpected arguments")
+		os.Exit(2)
+	}
+	if *countryAccounts != "" {
+		if *countries != "" || *disableAll {
+			fmt.Fprintln(os.Stderr, "country account commands cannot be combined with runtime selection flags")
+			os.Exit(2)
+		}
+		if err := runCountryAccounts(*dataDir, *configDir, *countryAccounts, *country, *accountIDs, os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, "TANK Relay:", err)
+			os.Exit(1)
+		}
+		return
+	}
+	if *country != "" || *accountIDs != "" {
+		fmt.Fprintln(os.Stderr, "-country and -account-ids require -country-accounts")
 		os.Exit(2)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

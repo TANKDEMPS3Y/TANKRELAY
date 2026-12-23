@@ -5,7 +5,7 @@ ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 WORK="$(mktemp -d)"
 trap 'rm -rf -- "$WORK"' EXIT
 export TANK_TEST_CALLS="$WORK/calls"
-mkdir "$WORK/bin"
+mkdir "$WORK/bin" "$WORK/data" "$WORK/config"
 touch "$TANK_TEST_CALLS"
 cat >"$WORK/core" <<'EOF'
 #!/usr/bin/env bash
@@ -13,14 +13,15 @@ printf '%s\n' "$@" >>"$TANK_TEST_CALLS"
 case " $* " in *-get-public-ip*) echo 'public_ip=203.0.113.8' ;; esac
 EOF
 chmod 0700 "$WORK/core"
-# The production executable path is replaced only in this temporary copy.
-sed "s|^CORE=.*|CORE=\"$WORK/core\"|" "$ROOT/scripts/tankrelay" >"$WORK/cli"
+sed -e "s|^CORE=.*|CORE=\"$WORK/core\"|" -e "s|^DATA_DIR=.*|DATA_DIR=\"$WORK/data\"|" \
+  -e "s|^CONFIG_DIR=.*|CONFIG_DIR=\"$WORK/config\"|" "$ROOT/scripts/tankrelay" >"$WORK/cli"
 cat >"$WORK/bin/id" <<'EOF'
 #!/usr/bin/env bash
 echo 0
 EOF
 cat >"$WORK/bin/systemctl" <<'EOF'
 #!/usr/bin/env bash
+if [ "$1" = is-active ]; then echo inactive; exit 3; fi
 echo unexpected-systemctl >>"$TANK_TEST_CALLS"
 exit 1
 EOF
@@ -34,9 +35,9 @@ grep -q 'Starting the one-time account upload portal' "$WORK/output"
 grep -Fxq -- -get-public-ip "$TANK_TEST_CALLS"
 grep -Fxq -- -account-portal "$TANK_TEST_CALLS"
 grep -Fxq -- -data-dir "$TANK_TEST_CALLS"
-grep -Fxq -- /var/lib/tank-relay "$TANK_TEST_CALLS"
+grep -Fxq -- "$WORK/data" "$TANK_TEST_CALLS"
 grep -Fxq -- -config-dir "$TANK_TEST_CALLS"
-grep -Fxq -- /etc/tank-relay "$TANK_TEST_CALLS"
+grep -Fxq -- "$WORK/config" "$TANK_TEST_CALLS"
 : >"$TANK_TEST_CALLS"
 bash "$WORK/cli" config set public-ip 2001:4860:4860::8888
 grep -Fxq -- -set-public-ip "$TANK_TEST_CALLS"

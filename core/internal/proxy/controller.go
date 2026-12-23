@@ -53,6 +53,7 @@ type ControllerConfig struct {
 	// (warp_session.go); Pass is then only a placeholder.
 	WarpOnly   bool
 	Sessions   int
+	Burst      bool // Allow a second HTTP/2 session on overlapping relay tunnels.
 	StatusFile string
 	Accounts   *AccountPool // optional; multi-account mode with threshold failover
 	// ChosenLocation is set when the user chose the location (a country,
@@ -151,10 +152,21 @@ func (c *Controller) Transports() []string { return c.transports.fromCurrent() }
 func (c *Controller) ResetTransport() { c.transports.reset() }
 
 func NewController(cfg ControllerConfig) (*Controller, error) {
+	return newController(cfg, nil)
+}
+
+func newController(cfg ControllerConfig, warm proxySession) (*Controller, error) {
 	// The custom and spare edges are for the recommended location's servers.
 	noteRecommended(cfg.ProxyURL, cfg.Server.IsRecommended())
 	transports := newTransportState(cfg.Transports)
 	baseFactory := func(target *url.URL, token string) (proxySession, error) {
+		// The first factory call is synchronous, before the controller or
+		// pool starts workers. Rebuilds always dial with their current token.
+		if warm != nil {
+			first := warm
+			warm = nil
+			return first, nil
+		}
 		if cfg.WarpOnly {
 			return warpSession{}, nil
 		}
@@ -178,12 +190,13 @@ func NewController(cfg ControllerConfig) (*Controller, error) {
 	// A pool stays on the server it was made for: after a failover, the
 	// slots it replenishes belong to a session being drained.
 	factory := func(target *url.URL, token string) (proxySession, error) {
-		if sessions == 1 {
+		burst := cfg.Burst && sessions == 1 && transports.current() == TransportH2 && !cfg.WarpOnly
+		if sessions == 1 && !burst {
 			return baseFactory(target, token)
 		}
 		var tokenMu sync.RWMutex
 		createToken := token
-		return newProxySessionPool(sessions, func() (proxySession, error) {
+		pool, err := newProxySessionPool(sessions, func() (proxySession, error) {
 			tokenMu.RLock()
 			currentToken := createToken
 			tokenMu.RUnlock()
@@ -193,6 +206,13 @@ func NewController(cfg ControllerConfig) (*Controller, error) {
 			createToken = newToken
 			tokenMu.Unlock()
 		})
+		if err != nil {
+			return nil, err
+		}
+		if burst {
+			pool.enableBurst()
+		}
+		return pool, nil
 	}
 
 	session, err := factory(cfg.ProxyURL, cfg.Pass.RawToken)

@@ -110,19 +110,14 @@ func TestCountryStartupFailuresRetryIndependently(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	accountManager, err := accounts.NewManager(store, nil, accounts.Policy{ThresholdPercent: 90}, filepath.Join(dir, "state.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	pool := proxy.NewAccountPool(store, accountManager)
 	countries := []serverlist.Country{
 		{Code: "DE", Name: "Fixture DE", Cities: []serverlist.City{{Name: "Fixture", Servers: []serverlist.Server{{Hostname: "de.fixture.invalid"}}}}},
 		{Code: "US", Name: "Fixture US", Cities: []serverlist.City{{Name: "Fixture", Servers: []serverlist.Server{{Hostname: "us.fixture.invalid"}}}}},
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
-	m := &manager{}
-	if err := m.start(ctx, dir, config.Default(), pool, countries, []string{"DE", "US"}); err != nil {
+	m := &manager{store: store, assignments: &countryAssignments{Version: 1, Countries: map[string][]string{}}}
+	if err := m.start(ctx, dir, config.Default(), nil, countries, []string{"DE", "US"}); err != nil {
 		cancel()
 		t.Fatal(err)
 	}

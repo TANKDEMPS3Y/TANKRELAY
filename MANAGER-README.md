@@ -15,8 +15,9 @@ are named TANK Relay.
 | Core binary | `/usr/local/libexec/tank-relay/arman-vpn-core` |
 | Configuration | `/etc/tank-relay/config.json` |
 | Accounts, key, country state | `/var/lib/tank-relay/` |
+| Dedicated account assignments | `/var/lib/tank-relay/country-accounts.json` |
 | systemd unit | `tank-relay-proxy.service` |
-| Service user | `tank-relay` |
+| Service user | `root` |
 
 The configuration and data directories are on the Linux filesystem. The
 Windows-mounted source directory is never used for runtime credentials or
@@ -24,17 +25,16 @@ encryption keys.
 
 ## Installation
 
-From the worktree:
+From the worktree with the current public installer:
 
 ```sh
-sudo ./install.sh
+sudo bash install.sh
 ```
 
-The installer detects the Core and manager source directories, requires Go,
-builds both real executables, installs
-the unit, enables it, and runs an active-service health check. Repeating the
-command rebuilds and replaces the executables while retaining account data,
-the encryption key, and enabled countries.
+The installer verifies a prebuilt Linux package, installs the manager and
+Core, enables the unit and checks the service. Upgrades retain account data,
+the encryption key and country assignments. Read [the migration guide](INSTALLATION.md#migration)
+before upgrading from a version that shared accounts across countries.
 
 ## Account sign-in
 
@@ -45,14 +45,15 @@ Arman backup. Linux refreshes the token, requests a Guardian pass and saves
 the verified credentials with the server's existing storage key.
 
 The manager exposes a private local `account-manager.sock` in the data
-directory to reload the live account pool. Country controllers and SOCKS
+directory to reload the individual country pools. Country controllers and SOCKS
 listeners are not restarted. Updated-account credential caches are discarded.
 No permanent public administration endpoint is added. Matching updated
 binaries are required; a failed reload is not reported as transfer success.
 See [ACCOUNTS.md](ACCOUNTS.md), [WINDOWS-LOGIN.md](WINDOWS-LOGIN.md),
 [SECURITY.md](SECURITY.md) and
 [Phase 5.1 validation](reports/PHASE5.1-REPORT.md). Real Mozilla sign-in and
-public-VPS transfer remain unverified. Test/remove remain offline operations.
+public-VPS transfer remain unverified. Stop the service for account testing.
+The CLI stops and restores an active service for confirmed account removal.
 
 ## Countries and listeners
 
@@ -60,11 +61,18 @@ Use the operator CLI:
 
 ```sh
 sudo tankrelay countries
+sudo tankrelay country-accounts free
 sudo tankrelay enable germany
+sudo tankrelay country-manager
+sudo tankrelay test germany
 sudo tankrelay disable germany
 sudo tankrelay disable all
-sudo tankrelay test germany
 ```
+
+Assign one or more free accounts from menu **6**. **22. Country Manager**
+shows priority and lets you assign or release accounts. A disabled country
+keeps its accounts until you explicitly release them. Country changes briefly
+interrupt active listeners while the CLI restarts the service.
 
 Each listener binds to `127.0.0.1`. The fixed port mapping is documented in
 [COUNTRIES-AND-PORTS.md](COUNTRIES-AND-PORTS.md). A failed country has its own

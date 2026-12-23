@@ -284,7 +284,10 @@ type Proxy struct {
 	// Empty is "auto".
 	IPVersion           string `json:"ip_version,omitempty"`
 	UpstreamConnections int    `json:"upstream_connections"`
-	MaxConnections      int    `json:"max_connections"`
+	// DisableRelayBurst keeps TANK Relay on one HTTP/2 connection even when
+	// several local tunnels overlap. Independent of the desktop proxy.
+	DisableRelayBurst bool `json:"disable_relay_burst,omitempty"`
+	MaxConnections    int  `json:"max_connections"`
 	// IdleSleep, when not 0, lets the proxy sleep after this long without
 	// a connection through Mozilla: its upstream session closes and the
 	// account renews no proxy pass and checks no quota until the next

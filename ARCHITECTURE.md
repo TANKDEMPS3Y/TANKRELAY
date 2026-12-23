@@ -2,16 +2,16 @@
 
 ## Process layout
 
-TANK Relay is one lightweight Go process. It owns a shared Core account pool
-and starts one independent supervisor, controller, country state folder, and
-loopback SOCKS5 listener for each enabled country.
+TANK Relay runs one Go process. It shares an encrypted account store across
+independent country supervisors. Each enabled country has its own account
+pool, controller, state folder and loopback SOCKS5 listener.
 
 ```text
-systemd: tank-relay-proxy.service (user tank-relay)
+systemd: tank-relay-proxy.service (root)
 └── /usr/local/libexec/tank-relay/tank-relay
-    ├── shared encrypted account store and serialized AccountPool
-    ├── DE supervisor → Core controller → 127.0.0.1:9080
-    ├── US supervisor → Core controller → 127.0.0.1:9082
+    ├── encrypted account store and exclusive assignments
+    ├── DE pool → DE supervisor → Core controller → 127.0.0.1:9080
+    ├── US pool → US supervisor → Core controller → 127.0.0.1:9082
     └── ... one independent chain per enabled country
 ```
 
@@ -24,7 +24,7 @@ as the product.
 ## Country lifecycle
 
 The manager validates country codes against the fixed 50-country mapping,
-acquires a pass from the shared account pool, and creates a Core controller
+acquires a pass from the country's account pool, and creates a Core controller
 using the country's server candidates and independent selection/status files.
 Only after controller initialization succeeds does it bind the listener to
 `127.0.0.1`. This keeps an enabled country with a failed or pending startup
@@ -37,18 +37,36 @@ The selected country list is kept in
 empty list is a valid idle state; the manager remains available for control
 but creates no country controller or SOCKS listener.
 
-## Account serialization
+## Country isolation and connection selection
 
-All country controllers share one `AccountPool`. `AcquirePass` is serialized
-with a pool-level mutex so token refresh, account switching, quota state, and
-persisted active account state are coordinated across controllers.
+An ID may appear only once in `country-accounts.json`. Each pool receives its
+country's enabled IDs in assignment order. Pass acquisition, refresh and quota
+failover are serialized within that pool. On startup, a saved active account
+is used only if it remains in the pool. Imports refresh the pools with the
+same membership rule. A newly imported account is free until assigned.
+
+On HTTP/2 startup, a country with multiple servers can measure up to three
+distinct addresses, preferring different cities. The relay times up to two
+CONNECT requests per candidate to `www.google.com:443` over the upstream. It
+allows eight simultaneous probes globally, waits at most three seconds for
+measurements and allows 250 ms for alternatives after the first success. It
+reuses the winning session and closes the others. A cached choice is reused
+for up to 30 minutes on later starts if it still belongs to the country.
+Normal connection attempts and recovery stay within that country's list.
+
+With the default one-session HTTP/2 setting, overlapping tunnels can trigger
+one background dial. New tunnels rotate across available sessions. The extra
+session is retired after 90 seconds idle. Periodic health checks do not extend
+its lifetime. `proxy.disable_relay_burst` turns off this behavior. Country
+SOCKS5 listeners expose only CONNECT and CONNECT-UDP via their own controller.
 
 ## Filesystem layout
 
 - `/etc/tank-relay/config.json`: Core configuration, mode `0600`.
 - `/var/lib/tank-relay/accounts/`: account records and encryption key.
 - `/var/lib/tank-relay/enabled-countries`: durable country selection.
-- `/var/lib/tank-relay/countries/CODE/`: per-country selection and status.
+- `/var/lib/tank-relay/country-accounts.json`: ownership and priority by country.
+- `/var/lib/tank-relay/countries/CODE/`: active account, server selection and status.
 - `/var/log/tank-relay/`: daily manager logs in an owner-only directory;
   systemd journal also receives stderr.
 
@@ -57,9 +75,12 @@ are not stored in the Windows-mounted source worktree.
 
 ## Control plane
 
-`/usr/local/bin/tankrelay` is a small Bash operator CLI. It reads and writes
-country selection, calls systemd, lists accounts through the Core CLI, and
-checks loopback listeners. It does not stop the service when its menu exits.
+`/usr/local/bin/tankrelay` delegates country changes to the Go manager. The CLI
+uses `flock` to serialize edits, stops an active service before changing
+ownership and restores it on exit. Mutations also require exclusive runtime
+and configuration locks. This prevents old controllers from continuing to use
+a transferred account. The manager commits ownership before enabling a country.
+Exiting the menu leaves systemd running.
 
 ## Verification boundary
 
@@ -78,7 +99,8 @@ runtimes and the enabled-country file are not replaced by account reload.
 The upload listener closes on completion, cancellation or session expiry
 (maximum 15 minutes); handlers drain before temporary session buffers are
 cleared. This is not an OAuth redirect listener, TLS endpoint or web dashboard.
-Account test/remove retain their maintenance lock and offline requirement.
+Account testing requires a manual stop. The CLI handles the stop and restore
+around confirmed deletion; the account store rejects deletion of assigned IDs.
 See [ACCOUNTS.md](ACCOUNTS.md) and [SECURITY.md](SECURITY.md).
 
 The portable `TANK-Relay-Login.exe` is a separate focused Flutter entry point.

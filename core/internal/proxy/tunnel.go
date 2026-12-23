@@ -14,6 +14,10 @@ import (
 // buffer does not raise the speed and costs memory per tunnel.
 const defaultTunnelWriteBufSize = 64 << 10
 
+// CONNECT probes and download-only streams need no upload storage. Only the
+// byte array is recycled; a transport can still hold the closed request body.
+var uploadBuffers = sync.Pool{New: func() any { return new([defaultTunnelWriteBufSize]byte) }}
+
 var errTunnelDeadline = errors.New("deadlines are not supported for HTTP CONNECT tunnel streams")
 
 // tunnelWriteBuffer is a bounded, concurrency-safe ring buffer used as the
@@ -26,6 +30,7 @@ type tunnelWriteBuffer struct {
 	notEmpty *sync.Cond
 	notFull  *sync.Cond
 	buf      []byte
+	size     int
 	n        int
 	off      int
 	closed   bool
@@ -36,15 +41,13 @@ func newTunnelWriteBuffer(size int) *tunnelWriteBuffer {
 	if size < 1 {
 		size = defaultTunnelWriteBufSize
 	}
-	b := &tunnelWriteBuffer{buf: make([]byte, size)}
+	b := &tunnelWriteBuffer{size: size}
 	b.notEmpty = sync.NewCond(&b.mu)
 	b.notFull = sync.NewCond(&b.mu)
 	return b
 }
 
-// Read drains buffered data, blocking while the buffer is empty and still
-// open. A read that reaches the end of the ring returns a short read rather
-// than wrapping, which io.Reader permits.
+// Read drains both spans of the ring to avoid short HTTP/2 frames at wrap.
 func (b *tunnelWriteBuffer) Read(p []byte) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -59,14 +62,24 @@ func (b *tunnelWriteBuffer) Read(p []byte) (int, error) {
 		return 0, io.EOF
 	}
 
-	end := b.off + b.n
-	if end > len(b.buf) {
-		end = len(b.buf)
+	wake := b.n == b.size
+	n := min(len(p), b.n)
+	first := copy(p[:n], b.buf[b.off:])
+	copy(p[first:n], b.buf)
+	b.off += n
+	if b.off >= b.size {
+		b.off -= b.size
 	}
-	n := copy(p, b.buf[b.off:end])
-	b.off = (b.off + n) % len(b.buf)
 	b.n -= n
-	b.notFull.Broadcast()
+	if b.n == 0 {
+		b.off = 0
+		if b.closed {
+			b.releaseLocked()
+		}
+	}
+	if wake {
+		b.notFull.Broadcast()
+	}
 	return n, nil
 }
 
@@ -78,7 +91,7 @@ func (b *tunnelWriteBuffer) Write(p []byte) (int, error) {
 
 	total := 0
 	for len(p) > 0 {
-		for b.n == len(b.buf) && b.readErr == nil && !b.closed {
+		for b.n == b.size && b.readErr == nil && !b.closed {
 			b.notFull.Wait()
 		}
 		if b.readErr != nil {
@@ -88,22 +101,35 @@ func (b *tunnelWriteBuffer) Write(p []byte) (int, error) {
 			return total, io.ErrClosedPipe
 		}
 
-		space := len(b.buf) - b.n
-		head := (b.off + b.n) % len(b.buf)
-		writable := len(b.buf) - head
-		if space < writable {
-			writable = space
+		if b.buf == nil {
+			if b.size == defaultTunnelWriteBufSize {
+				b.buf = uploadBuffers.Get().(*[defaultTunnelWriteBufSize]byte)[:]
+			} else {
+				b.buf = make([]byte, b.size)
+			}
 		}
-		if writable > len(p) {
-			writable = len(p)
+		head := b.off + b.n
+		if head >= b.size {
+			head -= b.size
 		}
-		copy(b.buf[head:], p[:writable])
+		writable := min(b.size-b.n, len(p))
+		first := copy(b.buf[head:], p[:writable])
+		copy(b.buf, p[first:writable])
+		if b.n == 0 {
+			b.notEmpty.Broadcast()
+		}
 		b.n += writable
 		p = p[writable:]
 		total += writable
-		b.notEmpty.Broadcast()
 	}
 	return total, nil
+}
+
+func (b *tunnelWriteBuffer) releaseLocked() {
+	if b.buf != nil && b.size == defaultTunnelWriteBufSize {
+		uploadBuffers.Put((*[defaultTunnelWriteBufSize]byte)(b.buf))
+	}
+	b.buf = nil
 }
 
 // Close signals end of stream. Buffered data stays readable so a half-closed
@@ -115,6 +141,9 @@ func (b *tunnelWriteBuffer) Close() error {
 		return nil
 	}
 	b.closed = true
+	if b.n == 0 {
+		b.releaseLocked()
+	}
 	b.notEmpty.Broadcast()
 	b.notFull.Broadcast()
 	return nil
@@ -128,6 +157,8 @@ func (b *tunnelWriteBuffer) failRead(err error) {
 		b.readErr = err
 	}
 	b.closed = true
+	b.n = 0
+	b.releaseLocked()
 	b.notEmpty.Broadcast()
 	b.notFull.Broadcast()
 	b.mu.Unlock()
